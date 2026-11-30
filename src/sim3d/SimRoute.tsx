@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
+import { useReducedMotion } from 'motion/react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useNavigate, useSearchParams } from 'react-router'
 import { db } from '../data/db'
@@ -12,6 +13,8 @@ export default function SimRoute() {
   const [q, setQ] = useSearchParams()
   const nav = useNavigate()
   const team = useApp((s) => s.team)
+  // Reduced motion: don't start moving on its own; the coach presses Play.
+  const reduce = useReducedMotion()
   const plays = useLiveQuery(() => db.plays.toArray(), [])
   // Local state answers the tap immediately; the URL follows so the choice survives a reload.
   // (Router updates run as transitions, which a busy 3D render loop can hold back for seconds.)
@@ -41,7 +44,7 @@ export default function SimRoute() {
         {/* Keyed boundary: switching plays shows the fallback at once instead of the router
             transition holding the old play on screen while the new scene loads. */}
         <Suspense key={play.id + (opposing?.id ?? '')} fallback={<p className="p-10 font-display text-3xl text-muted">Building the stadium…</p>}>
-          <Sim3DPage play={play} opposing={opposing} teamName={team?.mascot || team?.school} onClose={() => nav(-1)} />
+          <Sim3DPage autoPlay={!reduce} play={play} opposing={opposing} teamName={team?.mascot || team?.school} onClose={() => nav(-1)} />
         </Suspense>
       </div>
     </div>
