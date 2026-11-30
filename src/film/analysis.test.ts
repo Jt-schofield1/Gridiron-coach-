@@ -83,6 +83,18 @@ describe('suggestions from a tracked play', () => {
     expect(s.yardLine).toBe(40)
   })
 
+  it('adds pre-snap reads from the tracking: personnel, strength, backfield (ground truth: Gun Trips Rt and I Right)', () => {
+    const a = suggest(traceFor(0), calibration())!
+    expect(a.personnel?.code).toBe('11')
+    expect(a.strength?.side).toBe('R')
+    expect(a.backfield?.set).toMatch(/^gun-/)
+    const b = suggest(traceFor(1), calibration())!
+    expect(b.personnel?.code).toBe('21')
+    expect(b.backfield?.set).toBe('i')
+    // Confidence is a geometry score shown to the coach, never a claimed accuracy.
+    for (const s of [a, b]) expect(s.personnel!.confidence).toBeLessThanOrEqual(0.85)
+  })
+
   it('has nothing to suggest without a field map', () => {
     expect(suggest(traceFor(0), undefined)).toBeUndefined()
   })
