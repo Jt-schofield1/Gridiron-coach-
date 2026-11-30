@@ -31,6 +31,17 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   )
 }
 
+/** For groups of buttons/chips: a fieldset, so the caption doesn't become one button's label. */
+export function Group({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <fieldset className="block">
+      <legend className="mb-1.5 block text-sm font-semibold">{label}</legend>
+      {children}
+      {hint && <span className="mt-1 block text-xs text-muted">{hint}</span>}
+    </fieldset>
+  )
+}
+
 export const inputCls = 'w-full min-h-11 rounded-xl border border-line bg-surface px-3.5 text-base outline-none transition focus:border-primary-ui focus:ring-4 focus:ring-primary-soft'
 
 export function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {

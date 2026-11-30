@@ -49,3 +49,7 @@ export interface DepthChart {
   side: Side
   slots: { slot: string; playerIds: string[] }[]
 }
+
+export const LEVEL_ORDER: Level[] = ['middle', 'freshman', 'jv', 'varsity']
+/** The top level a coach runs; used as the default view. */
+export const topLevel = (levels: Level[]): Level => [...levels].sort((a, b) => LEVEL_ORDER.indexOf(b) - LEVEL_ORDER.indexOf(a))[0] ?? 'varsity'
