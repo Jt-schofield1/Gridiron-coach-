@@ -22,7 +22,7 @@ export const THEME: Palette = {
   kind: 'theme', field: 'var(--surface)', out: 'var(--surface-2)', fieldLine: 'var(--border)', los: 'var(--primary-ui)',
   ink: 'var(--text)', offFill: 'var(--surface)', offStroke: 'var(--text)', def: 'var(--secondary-text)',
   route: 'var(--primary-text)', block: 'var(--text)', zone: 'var(--secondary-text)', zoneFill: 'var(--secondary)',
-  label: 'var(--muted)', selected: 'var(--primary-ui)', font: 'var(--font-display)',
+  label: 'var(--muted)', selected: 'var(--primary-ui)', font: 'var(--font-sans)',
 }
 
 /** Paper output: black ink, light grey field lines (print is not themed UI). */
@@ -96,9 +96,11 @@ export function PlayDiagram({
       <g opacity={dimActions ? 0.28 : 1} strokeLinecap="round" strokeLinejoin="round">
         {play.players.map((pl) =>
           actionChains(pl).map(({ action, index, points }) => (
-            <ActionShape key={`${pl.id}-${index}`} action={action} points={points} pl={pl} pal={pal} sw={sw}
-              targetAt={action.target ? (byId.get(action.target) ? posOf(byId.get(action.target)!) : undefined) : undefined}
-              selected={selectedId === pl.id && (selectedAction == null || selectedAction === index)} labels={labels} />
+            <g key={`${pl.id}-${index}`} data-action={action.kind} data-owner={pl.id}>
+              <ActionShape action={action} points={points} pl={pl} pal={pal} sw={sw}
+                targetAt={action.target ? (byId.get(action.target) ? posOf(byId.get(action.target)!) : undefined) : undefined}
+                selected={selectedId === pl.id && (selectedAction == null || selectedAction === index)} labels={labels} />
+            </g>
           )),
         )}
       </g>
@@ -138,7 +140,7 @@ function FieldLayer({ pal, box, sw, yardLabels }: { pal: Palette; box: Box; sw: 
       <line x1={-HALF_W} x2={HALF_W} y1={0} y2={0} strokeWidth={sw * 0.9} strokeOpacity={0.75} {...paint(pal, { stroke: pal.los })} />
       {yardLabels && [-10, -5, 5, 10, 15, 20].map((y) => [-nx - 2.6, nx + 2.6].map((x) => (
         <text key={`l${y}${x}`} x={x} y={-y + 0.45} textAnchor="middle" fontSize={1.25} fontWeight={600}
-          fontFamily={pal.font} fillOpacity={0.7} {...paint(pal, { fill: pal.label })}>{y > 0 ? `+${y}` : y}</text>
+          fontFamily={pal.font} fontStretch={pal.kind === 'theme' ? '75%' : undefined} fillOpacity={0.7} {...paint(pal, { fill: pal.label })}>{y > 0 ? `+${y}` : y}</text>
       )))}
     </g>
   )
@@ -158,7 +160,7 @@ function Glyph({ pl, at, pal, sw, labels }: { pl: PlayPlayer; at: Vec; pal: Pale
           ? <rect x={x - R * 0.92} y={y - R * 0.92} width={R * 1.84} height={R * 1.84} strokeWidth={sw * 1.1} {...paint(pal, { stroke: pal.offStroke, fill: pal.offFill })} />
           : <circle cx={x} cy={y} r={R} strokeWidth={sw * 1.1} {...paint(pal, { stroke: pal.offStroke, fill: pal.offFill })} />}
         {label && labels !== false && (
-          <text x={x} y={y + fs * 0.36} textAnchor="middle" fontSize={fs} fontWeight={700} fontFamily={pal.font} {...paint(pal, { fill: pal.ink })}>{label}</text>
+          <text x={x} y={y + fs * 0.36} textAnchor="middle" fontSize={fs} fontWeight={700} fontFamily={pal.font} fontStretch={pal.kind === 'theme' ? '75%' : undefined} {...paint(pal, { fill: pal.ink })}>{label}</text>
         )}
       </g>
     )
@@ -173,7 +175,7 @@ function Glyph({ pl, at, pal, sw, labels }: { pl: PlayPlayer; at: Vec; pal: Pale
         ? <polyline points={`${x - d},${y - d} ${x},${y + d} ${x + d},${y - d}`} strokeWidth={sw * 1.5} strokeLinecap="round" strokeLinejoin="round" {...paint(pal, { stroke: pal.def })} />
         : <path d={`M${x - d} ${y - d}L${x + d} ${y + d}M${x + d} ${y - d}L${x - d} ${y + d}`} strokeWidth={sw * 1.5} strokeLinecap="round" {...paint(pal, { stroke: pal.def })} />}
       {labels && (
-        <text x={x} y={y - R - 0.35} textAnchor="middle" fontSize={0.78} fontWeight={700} fontFamily={pal.font} {...paint(pal, { fill: pal.def })}>{pl.pos.slice(0, 3)}</text>
+        <text x={x} y={y - R - 0.35} textAnchor="middle" fontSize={0.78} fontWeight={700} fontFamily={pal.font} fontStretch={pal.kind === 'theme' ? '75%' : undefined} {...paint(pal, { fill: pal.def })}>{pl.pos.slice(0, 3)}</text>
       )}
     </g>
   )
@@ -251,7 +253,7 @@ export function ActionShape({ action, points, pl, pal, sw, targetAt, selected, l
           <ellipse cx={c.x} cy={-c.y} rx={ZONE_R.x} ry={ZONE_R.y} strokeWidth={w * 0.8} strokeDasharray="0.7 0.45"
             fillOpacity={pal.kind === 'print' ? 0.06 : 0.1} {...paint(pal, { stroke: pal.zone, fill: pal.zoneFill })} />
           {labels && action.label && (
-            <text x={c.x} y={-c.y + 0.3} textAnchor="middle" fontSize={0.85} fontWeight={600} fontFamily={pal.font} {...paint(pal, { fill: pal.zone })}>{action.label}</text>
+            <text x={c.x} y={-c.y + 0.3} textAnchor="middle" fontSize={0.85} fontWeight={700} fontFamily={pal.font} fontStretch={pal.kind === 'theme' ? '75%' : undefined} {...paint(pal, { fill: pal.zone })}>{action.label}</text>
           )}
         </g>
       )

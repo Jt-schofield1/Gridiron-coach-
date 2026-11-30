@@ -100,7 +100,7 @@ async function playCell(doc: Doc, play: Play, n: number, c: Rect) {
   doc.setTextColor(0)
   doc.setFontSize(Math.min(11, barH * 0.62))
   doc.text(truncate(doc, play.name, c.w - badgeW - pad * 3), c.x + pad * 2 + badgeW, c.y + pad + barH * 0.7)
-  const sub = [play.formation, play.concept].filter(Boolean).join(' · ')
+  const sub = [play.formation, play.concept].filter(Boolean).join(', ')
   const subH = sub ? 11 : 0
   const area = { x: c.x + pad, y: c.y + pad * 2 + barH, w: c.w - pad * 2, h: c.h - barH - pad * 3 - subH }
   await drawDiagram(doc, play, area)
@@ -129,7 +129,7 @@ export async function callSheetPdf(plays: Play[], opts: CallSheetOptions = {}): 
   const date = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
   for (let pi = 0; pi < pages.length; pi++) {
     if (pi) doc.addPage('letter', orientation)
-    header(doc, opts.title ?? 'Call Sheet', `${numbered.length} plays · ${date}`, W, margin)
+    header(doc, opts.title ?? 'Call Sheet', `${numbered.length} plays, ${date}`, W, margin)
     const area = { x: margin, y: margin + 30, w: W - 2 * margin, h: Hh - 2 * margin - 40 }
     const cells = gridCells(area, cols, rows, 10)
     for (let i = 0; i < pages[pi].length; i++) await playCell(doc, pages[pi][i].play, pages[pi][i].n, cells[i])
@@ -224,7 +224,7 @@ export async function wristbandPdf(plays: Play[], opts: WristbandOptions = {}): 
     if (pi) doc.addPage('letter', 'portrait')
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(10)
-    doc.text(`${(opts.title ?? 'Wristband').toUpperCase()} · ${size.widthIn}" × ${size.heightIn}" window`, margin, margin)
+    doc.text(`${(opts.title ?? 'Wristband').toUpperCase()}, ${size.widthIn}" × ${size.heightIn}" window`, margin, margin)
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(7.5)
     doc.setTextColor(90)
@@ -233,7 +233,7 @@ export async function wristbandPdf(plays: Play[], opts: WristbandOptions = {}): 
     for (const pl of sheet.pages[pi]) {
       const items = cards[pl.card]
       const first = items[0]?.n ?? 0, last = items[items.length - 1]?.n ?? 0
-      await drawCard(doc, items, size, pl, !!opts.diagrams, `Card ${pl.card + 1} · ${first}–${last}`)
+      await drawCard(doc, items, size, pl, !!opts.diagrams, `Card ${pl.card + 1}, calls ${first}–${last}`)
     }
   }
   if (opts.coachSheet !== false) await coachSheetPages(doc, cards, size, opts.title ?? 'Wristband')
@@ -250,7 +250,7 @@ async function coachSheetPages(doc: Doc, cards: { play: Play; n: number }[][], s
   for (const pg of pages) {
     doc.addPage('letter', 'portrait')
     const first = pg.chunk[0]?.n ?? 0, last = pg.chunk[pg.chunk.length - 1]?.n ?? 0
-    header(doc, `Coach sheet · Card ${pg.ci + 1}`, `${title} · calls ${first}–${last}${pg.of > 1 ? ` · part ${pg.k + 1}/${pg.of}` : ''}`, LETTER.w, margin)
+    header(doc, `Coach sheet, card ${pg.ci + 1}`, `${title}, calls ${first}–${last}${pg.of > 1 ? `, part ${pg.k + 1}/${pg.of}` : ''}`, LETTER.w, margin)
     const cells = gridCells({ x: margin, y: margin + 30, w: LETTER.w - 2 * margin, h: LETTER.h - 2 * margin - 40 }, cols, rows, 8)
     for (let i = 0; i < pg.chunk.length; i++) await playCell(doc, pg.chunk[i].play, pg.chunk[i].n, cells[i])
   }

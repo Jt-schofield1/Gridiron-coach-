@@ -62,9 +62,9 @@ export interface WristbandSize { id: string; label: string; widthIn: number; hei
 
 /** Window sizes in inches (landscape) and the call grid printed in each. */
 export const WRISTBAND_PRESETS: WristbandSize[] = [
-  { id: '3x5', label: '3 × 5 in · 15 calls', widthIn: 5, heightIn: 3, cols: 3, rows: 5 },
-  { id: '4x6', label: '4 × 6 in · 24 calls', widthIn: 6, heightIn: 4, cols: 4, rows: 6 },
-  { id: 'youth', label: '2.5 × 4.5 in · 12 calls', widthIn: 4.5, heightIn: 2.5, cols: 3, rows: 4 },
+  { id: '3x5', label: '3 × 5 in, 15 calls', widthIn: 5, heightIn: 3, cols: 3, rows: 5 },
+  { id: '4x6', label: '4 × 6 in, 24 calls', widthIn: 6, heightIn: 4, cols: 4, rows: 6 },
+  { id: 'youth', label: '2.5 × 4.5 in, 12 calls', widthIn: 4.5, heightIn: 2.5, cols: 3, rows: 4 },
 ]
 
 export interface CardPlacement { x: number; y: number; w: number; h: number; card: number; copy: number }

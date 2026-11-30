@@ -5,9 +5,8 @@
  *   ?reset=1                                  wipe + reseed demo plays
  *   ?pdf=wristband|callsheet                  render the export PDF with pdf.js (for screenshots)
  */
-import '@fontsource-variable/inter'
-import '@fontsource/barlow-condensed/600.css'
-import '@fontsource/barlow-condensed/700.css'
+import '@fontsource-variable/archivo/wdth.css'
+import '@fontsource/graduate'
 import '../index.css'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
