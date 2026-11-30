@@ -83,7 +83,7 @@ export function buildTeamTheme(colors: string[], mode: Mode = 'light'): TeamThem
   const hue = p.h ?? 250
 
   // Neutrals tinted with the primary hue so the whole UI feels "on brand".
-  const tint = Math.min(p.c ?? 0, 0.02)
+  const tint = Math.min(p.c ?? 0, 0.008)
   const n = (l: number) => hex({ mode: 'oklch', l, c: tint, h: hue })
   const bg = mode === 'light' ? n(0.985) : n(0.17)
   const surface = mode === 'light' ? '#ffffff' : n(0.215)
