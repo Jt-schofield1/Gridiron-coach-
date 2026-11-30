@@ -11,7 +11,8 @@ import Tendencies from './Tendencies'
  *   /film                         library
  *   /film?film=<id>               one film (break down, review, tag)
  *   /film?film=<id>&view=calibrate
- *   /film?view=tendencies&opp=<opponent>
+ *   /film?film=<id>&play=<playId>&only=<id,id,...>&tell=<label>   (from the scouting report)
+ *   /film?view=tendencies&opp=<opponent>[&tell=<tell id>]
  */
 export default function FilmRoom() {
   const [params, setParams] = useSearchParams()
@@ -26,8 +27,11 @@ export default function FilmRoom() {
   }
 
   let body
-  if (view === 'tendencies') body = <Tendencies opponent={params.get('opp')} go={go} />
-  else if (filmId && film) body = <FilmView key={film.id} film={film} calibrating={view === 'calibrate'} go={go} />
+  if (view === 'tendencies') body = <Tendencies opponent={params.get('opp')} tell={params.get('tell')} go={go} />
+  else if (filmId && film) {
+    const focus = { play: params.get('play'), only: params.get('only')?.split(',').filter(Boolean) ?? null, label: params.get('tell') }
+    body = <FilmView key={film.id} film={film} calibrating={view === 'calibrate'} go={go} focus={focus} />
+  }
   else if (filmId && film === undefined) body = null
   else body = <Library go={go} />
 
