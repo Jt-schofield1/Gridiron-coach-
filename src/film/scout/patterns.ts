@@ -53,7 +53,6 @@ const isPassish = (t: PlayTags) => t.playType === 'pass' || t.playType === 'scre
 export function fieldSide(hash: PlayTags['hash']): Side | null {
   return hash === 'L' ? 'R' : hash === 'R' ? 'L' : null
 }
-const other = (s: Side): Side => (s === 'L' ? 'R' : 'L')
 
 /** Strength relative to the field: set to the wide side or into the boundary. */
 export function strengthTo(t: PlayTags): 'field' | 'boundary' | null {
@@ -586,8 +585,8 @@ export interface HashColumn {
   n: number
   split: Split
   formations: { name: string; n: number; toField: number; toBoundary: number }[]
-  /** runs with a direction, to the field vs the boundary (null in the middle) */
-  runs: { field: number; boundary: number } | null
+  /** runs with a direction, left vs right (offense's view); field side follows from the hash */
+  runs: { left: number; right: number }
 }
 
 export interface FormationTendency {
@@ -652,7 +651,6 @@ export function scout(input: ScoutPlay[], o: TellOptions & { lookFor?: number } 
     const ps = plays.filter((p) => p.tags.hash === hash)
     const fs = new Map<string, ScoutPlay[]>()
     for (const p of ps) if (p.tags.formation) { if (!fs.has(p.tags.formation)) fs.set(p.tags.formation, []); fs.get(p.tags.formation)!.push(p) }
-    const f = fieldSide(hash)
     const runs = ps.filter((p) => isRun(p.tags) && (p.tags.direction === 'L' || p.tags.direction === 'R'))
     return {
       hash, n: ps.length, split: split(ps),
@@ -661,7 +659,7 @@ export function scout(input: ScoutPlay[], o: TellOptions & { lookFor?: number } 
         toField: xs.filter((p) => strengthTo(p.tags) === 'field').length,
         toBoundary: xs.filter((p) => strengthTo(p.tags) === 'boundary').length,
       })),
-      runs: f ? { field: runs.filter((p) => p.tags.direction === f).length, boundary: runs.filter((p) => p.tags.direction === other(f)).length } : null,
+      runs: { left: runs.filter((p) => p.tags.direction === 'L').length, right: runs.filter((p) => p.tags.direction === 'R').length },
     }
   })
 
