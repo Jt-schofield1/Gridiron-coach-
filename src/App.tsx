@@ -1,13 +1,15 @@
-import { useEffect, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import { useApp } from './app/store'
 import Shell from './app/Shell'
-import Onboarding from './onboarding/Onboarding'
 import Home from './home/Home'
-import RosterPage from './roster/RosterPage'
-import DepthPage from './roster/DepthPage'
 import SimRoute from './sim3d/SimRoute'
-import { lazy, Suspense } from 'react'
+// Split off everything a returning coach doesn't need on first paint. Onboarding and Settings
+// also carry the color engine (culori); startup paints from the team's cached theme instead.
+const Onboarding = lazy(() => import('./onboarding/Onboarding'))
+const SettingsPage = lazy(() => import('./settings/SettingsPage'))
+const RosterPage = lazy(() => import('./roster/RosterPage'))
+const DepthPage = lazy(() => import('./roster/DepthPage'))
 const PlaybookPage = lazy(() => import('./playbook/PlaybookPage'))
 const FilmRoom = lazy(() => import('./film/FilmRoom'))
 
@@ -18,17 +20,20 @@ function Gate({ children }: { children: ReactNode }) {
   return children
 }
 
+const page = (el: ReactNode) => <Suspense fallback={null}>{el}</Suspense>
+
 const router = createBrowserRouter([
-  { path: '/welcome', element: <Onboarding /> },
+  { path: '/welcome', element: page(<Onboarding />) },
   {
     path: '/', element: <Gate><Shell /></Gate>,
     children: [
       { index: true, element: <Home /> },
-      { path: 'roster', element: <RosterPage /> },
-      { path: 'depth', element: <DepthPage /> },
-      { path: 'playbook', element: <Suspense fallback={null}><div className="h-full"><PlaybookPage /></div></Suspense> },
+      { path: 'roster', element: page(<RosterPage />) },
+      { path: 'depth', element: page(<DepthPage />) },
+      { path: 'playbook', element: page(<div className="h-full"><PlaybookPage /></div>) },
       { path: 'sim', element: <SimRoute /> },
-      { path: 'film', element: <Suspense fallback={null}><div className="h-full"><FilmRoom /></div></Suspense> },
+      { path: 'film', element: page(<div className="h-full"><FilmRoom /></div>) },
+      { path: 'settings', element: page(<SettingsPage />) },
     ],
   },
 ])

@@ -17,6 +17,8 @@ export interface Team {
   coachRole: StaffRole
   goals: string[]
   createdAt: number
+  /** Cached buildTeamTheme output for `colors` + `mode`, so startup can skip the color math. */
+  theme?: { key: string; vars: Record<string, string> }
 }
 
 export interface Staff {

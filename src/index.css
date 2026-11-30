@@ -36,6 +36,11 @@
 html, body, #root { height: 100%; }
 body { background: var(--bg); color: var(--text); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 3px solid var(--primary-ui); outline-offset: 2px; border-radius: 6px; }
+/* Nav items: the active one is a team-color slab, so a primary-colored ring would blend into it.
+   Ink contrasts with the surface in both modes; the offset keeps a surface gap between ring and slab.
+   Outline color is never transitioned, so the ring is solid the instant focus lands. */
+.nav-ring { transition-property: color; }
+.nav-ring:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; border-radius: 0; }
 .font-display { font-family: var(--font-display); font-stretch: 62%; font-weight: 800; letter-spacing: -.01em; line-height: .92; }
 .font-jersey { font-family: var(--font-sans); font-stretch: 75%; font-weight: 900; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .font-collegiate { font-family: "Graduate", serif; }
