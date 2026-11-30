@@ -48,6 +48,11 @@ export interface DepthChart {
   name: string
   side: Side
   slots: { slot: string; playerIds: string[] }[]
+  /**
+   * Names for the listed players, filled in by cloud sync so that devices that can't
+   * read the roster (players) can still show the depth chart.
+   */
+  names?: Record<string, { first: string; last: string; number?: number }>
 }
 
 export const LEVEL_ORDER: Level[] = ['middle', 'freshman', 'jv', 'varsity']

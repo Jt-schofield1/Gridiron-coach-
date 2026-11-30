@@ -14,6 +14,22 @@ export const db = new Dexie('gridiron') as Dexie & {
   filmPlays: EntityTable<FilmPlay, 'id'>
   /** fallback video storage when neither a file handle nor OPFS writes are available */
   filmBlobs: EntityTable<{ id: string; blob: Blob }, 'id'>
+  /** local edits waiting to be pushed to the cloud (src/sync) */
+  outbox: EntityTable<OutboxItem, 'key'>
+  /** small key/value store for sync bookkeeping (cloud link, pull cursor) */
+  meta: EntityTable<{ key: string; value: unknown }, 'key'>
+}
+
+export interface OutboxItem {
+  /** `${kind}__${id}`, same as the cloud document id */
+  key: string
+  kind: string
+  id: string
+  deleted: boolean
+  /** last known document, kept for deletes so the server can check side-of-ball permissions */
+  data?: unknown
+  /** local clock when the edit was made; last writer wins */
+  ts: number
 }
 
 db.version(1).stores({
@@ -29,6 +45,12 @@ db.version(2).stores({
   films: 'id, opponent, date, type, level',
   filmPlays: 'id, filmId, [filmId+index]',
   filmBlobs: 'id',
+})
+
+// v3: cloud sync bookkeeping. Additive only.
+db.version(3).stores({
+  outbox: 'key, ts',
+  meta: 'key',
 })
 
 export const uid = () => crypto.randomUUID()

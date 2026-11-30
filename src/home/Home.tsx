@@ -6,8 +6,11 @@ import { db } from '../data/db'
 import { useApp } from '../app/store'
 import type { Play } from '../playbook/model'
 import { spring } from '../ui/kit'
+import { canRead, type Kind } from '../sync/roles'
+import { useRole } from '../sync/useRole'
 
 type Mod = { goal: string; to: string; title: string; body: string; art: 'play' | 'sim' | 'film' | 'depth' | 'roster' }
+const NEEDS: Partial<Record<Mod['art'], Kind>> = { film: 'clip', roster: 'player' }
 const MODS: Mod[] = [
   { goal: 'Install plays faster', to: '/playbook', title: 'Playbook', body: 'Draw a play once. Get the diagram, wristband card and 3D rep from it.', art: 'play' },
   { goal: 'Teach players visually', to: '/sim', title: '3D Sim', body: 'Run any play in 3D and watch it through any player’s eyes.', art: 'sim' },
@@ -27,9 +30,14 @@ export default function Home() {
   const plays = useLiveQuery(() => db.plays.toArray(), []) ?? []
   const staff = useLiveQuery(() => db.staff.count(), []) ?? 0
   const hurt = players.filter((p) => p.status !== 'active')
-  const priority = MODS.filter((m) => team.goals.includes(m.goal))
-  const featured = (priority.length ? priority : MODS.slice(0, 2)).slice(0, 2)
-  const rest = MODS.filter((m) => !featured.includes(m))
+  const { role } = useRole()
+  const mods = MODS.filter((m) => !NEEDS[m.art] || canRead(role, NEEDS[m.art]!))
+  const priority = mods.filter((m) => team.goals.includes(m.goal))
+  const featured = (priority.length ? priority : mods.slice(0, 2)).slice(0, 2)
+  const rest = mods.filter((m) => !featured.includes(m))
+  const stats: [string, number][] = role === 'player'
+    ? [['Plays', plays.length]]
+    : [['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]]
   const last = team.coachName.split(' ').slice(-1)[0]
   const samplePlay = plays.find((p) => p.side === 'O' && p.type === 'pass') ?? plays[0]
 
@@ -39,11 +47,11 @@ export default function Home() {
       <header className="flex flex-wrap items-stretch">
         <div className="relative -ml-3 bg-primary py-5 pr-12 pl-8 text-on-primary [clip-path:polygon(0_0,100%_0,calc(100%-36px)_100%,0_100%)]">
           <p className="font-semibold">{team.school}{team.mascot ? ` ${team.mascot}` : ''}</p>
-          <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, Coach {last}.</h1>
+          <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, {role === 'player' ? team.coachName.split(' ')[0] : `Coach ${last}`}.</h1>
         </div>
       </header>
       <dl className="mt-3 flex flex-wrap">
-        {[['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]].map(([k, v], i) => (
+        {stats.map(([k, v], i) => (
           <div key={k} className={`flex items-baseline gap-2 py-2 pr-7 pl-5 ${i % 2 ? 'bg-surface-2' : 'bg-surface'} -skew-x-12 border-y border-line first:border-l last:border-r`}>
             <dd className="skew-x-12 font-jersey text-3xl">{v}</dd><dt className="skew-x-12 font-semibold text-muted">{k}</dt>
           </div>

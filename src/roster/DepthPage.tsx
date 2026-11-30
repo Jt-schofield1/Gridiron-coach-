@@ -7,6 +7,8 @@ import { topLevel, type DepthChart, type Player, type Side } from '../data/types
 import { useApp } from '../app/store'
 import { Button, Jersey, Segmented, spring } from '../ui/kit'
 import { autoDepth } from './autoDepth'
+import { useRole } from '../sync/useRole'
+import { SIDE_LABEL, writableSides } from '../sync/roles'
 
 const SIDES: { id: Side; label: string }[] = [{ id: 'O', label: 'Offense' }, { id: 'D', label: 'Defense' }, { id: 'ST', label: 'Special teams' }]
 
@@ -33,18 +35,25 @@ export default function DepthPage() {
   const levelCharts = charts.filter((c) => c.id.endsWith(`-${level}`))
   const chart = levelCharts.find((c) => c.side === side)
   const warn = conflicts(levelCharts, byId)
+  const { role, can } = useRole()
+  const editable = can('depth', side)
+  const rebuildable = writableSides(role, 'depth')
+  // Devices that can't read the roster (players) get names from the synced chart itself.
+  const who = (id: string): Pick<Player, 'first' | 'last' | 'number' | 'status'> | undefined =>
+    byId.get(id) ?? (chart?.names?.[id] ? { ...chart.names[id], status: 'active' } : undefined)
 
   const reorder = async (slot: string, ids: string[]) => {
-    if (!chart) return
+    if (!chart || !editable) return
     await db.depth.put({ ...chart, slots: chart.slots.map((s) => (s.slot === slot ? { ...s, playerIds: ids } : s)) })
   }
-  const rebuild = async () => { await db.depth.bulkPut(autoDepth(players, level)) }
+  const rebuild = async () => { await db.depth.bulkPut(autoDepth(players, level).filter((c) => rebuildable.includes(c.side))) }
 
   return (
     <div className="mx-auto max-w-6xl p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><h1 className="font-display text-6xl">Depth chart</h1><p className="text-muted">Drag players to reorder. Starters are first.</p></div>
-        <Button variant="line" onClick={rebuild}><RefreshCw size={18} />Rebuild from roster</Button>
+        <div><h1 className="font-display text-6xl">Depth chart</h1>
+          <p className="text-muted">{editable ? 'Drag players to reorder. Starters are first.' : role === 'player' ? 'Starters are first.' : `Starters are first. Only the ${SIDE_LABEL[side].toLowerCase()} staff can reorder this side.`}</p></div>
+        {rebuildable.length > 0 && <Button variant="line" onClick={rebuild}><RefreshCw size={18} />Rebuild from roster</Button>}
       </div>
       <div className="mt-6 flex flex-wrap items-center gap-6">
         <Segmented label="Side of the ball" value={side} onChange={setSide} options={SIDES} />
@@ -68,10 +77,11 @@ export default function DepthPage() {
             {s.playerIds.length === 0 && <p className="py-3 text-sm text-muted">Nobody listed. Add a position on the roster.</p>}
             <Reorder.Group axis="y" values={s.playerIds} onReorder={(ids) => reorder(s.slot, ids)} className="grid">
               {s.playerIds.map((id, i) => {
-                const p = byId.get(id); if (!p) return null
+                const p = who(id); if (!p) return null
                 return (
-                  <Reorder.Item key={id} value={id} className="flex min-h-13 cursor-grab touch-none items-center gap-3 border-b border-line bg-bg py-1.5 active:cursor-grabbing" whileDrag={{ scale: 1.04, boxShadow: '8px 8px 0 var(--border)', zIndex: 5 }}>
-                    <GripVertical size={16} className="text-muted" />
+                  <Reorder.Item key={id} value={id} dragListener={editable}
+                    className={`flex min-h-13 items-center gap-3 border-b border-line bg-bg py-1.5 ${editable ? 'cursor-grab touch-none active:cursor-grabbing' : ''}`} whileDrag={{ scale: 1.04, boxShadow: '8px 8px 0 var(--border)', zIndex: 5 }}>
+                    {editable && <GripVertical size={16} className="text-muted" />}
                     <Jersey n={p.number} size="sm" tone={i === 0 ? 'primary' : 'quiet'} />
                     <span className={`flex-1 truncate ${i === 0 ? 'font-bold' : 'font-medium'}`}>{p.first} {p.last}</span>
                     <span className="text-xs text-muted">{['1st', '2nd', '3rd'][i]}</span>

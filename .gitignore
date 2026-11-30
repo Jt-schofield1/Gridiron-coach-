@@ -24,4 +24,8 @@ dist-ssr
 *.sw?
 test-results/
 playwright-report/
+# Firebase emulator logs
+firestore-debug.log
+firebase-debug.log
+ui-debug.log
 .claude/worktrees/
