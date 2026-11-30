@@ -16,10 +16,8 @@ async function onboard(page: Page) {
   await page.getByTestId('enter').click({ timeout: 15000 })
 }
 
-test('film room: add film, set up the field, break down, tag, telestrate, save to playbook, tendencies', async ({ page }, info) => {
-  test.setTimeout(180_000)
-  const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-${info.project.name}-${n}.png` }) }
-  await onboard(page)
+/** Onboard, add the synthetic clip, and calibrate on its ground-truth landmarks. */
+async function addFilmAndCalibrate(page: Page, shot: (n: string) => Promise<void>) {
   await page.getByRole('link', { name: 'Film' }).first().click()
   await expect(page.getByTestId('film-empty')).toBeVisible()
   await shot('01-empty')
@@ -49,8 +47,17 @@ test('film room: add film, set up the field, break down, tag, telestrate, save t
   await shot('04-calibrate')
   await page.getByTestId('save-calibration').click()
   await expect(page.getByTestId('step-calibrate')).toContainText('Field map saved')
+}
 
-  // Break down. The model host is blocked here, so the basic detector must kick in and say so.
+test('film room: add film, set up the field, break down, tag, telestrate, save to playbook, tendencies', async ({ page }, info) => {
+  test.setTimeout(180_000)
+  const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-${info.project.name}-${n}.png` }) }
+  // Deterministic: block the model host so the built-in detector always runs (CI can reach Hugging Face).
+  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await onboard(page)
+  await addFilmAndCalibrate(page, shot)
+
+  // Break down. The model host is blocked, so the basic detector must kick in and say so.
   await page.getByTestId('break-down').click()
   await expect(page.getByTestId('breakdown-progress')).toBeVisible()
   await expect(page.getByTestId('basic-detector')).toBeVisible({ timeout: 20_000 })
@@ -133,4 +140,25 @@ test('film room: drag and drop a video onto the library (laptop)', async ({ page
   await page.getByRole('radio', { name: 'Practice' }).click()
   await page.getByTestId('save-film').click()
   await expect(page.getByTestId('film-title')).toHaveText(/Practice/)
+})
+
+// Opt-in (REAL_MODEL=1): the real RF-DETR Nano model from Hugging Face, run in the browser on WASM.
+test('film room: breakdown with the real AI model', async ({ page }, info) => {
+  test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 and network access to huggingface.co')
+  test.setTimeout(900_000)
+  const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-model-${n}.png` }) }
+  const log: string[] = []
+  page.on('console', (m) => log.push(`[${m.type()}] ${m.text()}`))
+  await onboard(page)
+  await addFilmAndCalibrate(page, async () => {})
+  const t0 = Date.now()
+  await page.getByTestId('break-down').click()
+  await expect(page.getByTestId('breakdown-progress')).toBeVisible()
+  await expect(page.getByTestId('review')).toBeVisible({ timeout: 840_000 })
+  console.log(`real-model breakdown took ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+  await expect(page.getByTestId('basic-detector')).toHaveCount(0)
+  await expect(page.getByTestId('play-list').locator('li')).not.toHaveCount(0)
+  console.log('plays:', await page.getByTestId('play-list').locator('li').allInnerTexts())
+  console.log(log.filter((l) => /model|onnx|webgpu|wasm|detector/i.test(l)).slice(0, 20).join('\n'))
+  await shot('review')
 })

@@ -16,3 +16,19 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --trace off
         env: { CI: '1' }
+  # The real RF-DETR model from Hugging Face, in headless Chromium on WASM. GitHub runners can
+  # reach huggingface.co (the dev sandbox cannot), so this is where the real model gets exercised.
+  real-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test e2e/film.spec.ts --project laptop -g "real AI model" --trace off
+        env: { CI: '1', REAL_MODEL: '1' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: real-model-screens, path: docs/screenshots/film-room-model-*.png, if-no-files-found: ignore }
