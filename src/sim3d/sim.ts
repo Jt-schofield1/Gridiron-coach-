@@ -601,7 +601,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       for (const b of agents) {
         if (b.team !== 'O' || b.engaged >= 0 || b.down || t < b.blockCooldown) continue
         const kind = b.act?.kind
-        const blocking = kind === 'block' || (b.isOL && (!b.act || kind === 'block'))
+        const blocking = kind === 'block' || (b.isOL && !b.act)
         if (!blocking) continue
         const tgt = findBlockTarget(b, 1.15)
         if (tgt < 0) continue

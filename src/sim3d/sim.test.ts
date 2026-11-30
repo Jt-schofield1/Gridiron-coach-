@@ -54,8 +54,8 @@ describe('simulation stepper', () => {
     const a = simulate(iz, cov)
     const b = simulate(structuredClone(iz), structuredClone(cov))
     expect(a.frameCount).toBe(b.frameCount)
-    expect(Buffer.from(a.frames.buffer).equals(Buffer.from(b.frames.buffer))).toBe(true)
-    expect(Buffer.from(a.ball.buffer).equals(Buffer.from(b.ball.buffer))).toBe(true)
+    expect(a.frames).toEqual(b.frames)
+    expect(a.ball).toEqual(b.ball)
     expect(a.events).toEqual(b.events)
   })
 

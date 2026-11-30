@@ -14,7 +14,7 @@ import { hash01 } from './sim'
 import { hex, type TeamColors } from './kit'
 
 const HW = FIELD.width / 2 // 26.667
-const DISPLAY_FONT = '"Barlow Condensed", "Arial Narrow", Impact, sans-serif'
+const DISPLAY_FONT = '"Archivo Variable", "Arial Narrow", Impact, sans-serif'
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas')
@@ -59,7 +59,7 @@ const GRASS_COLOR = /* glsl */ `
   float stripe = mod(floor((p.y + 60.0) / 5.0), 2.0);
   float cross = mod(floor((p.x + 26.667) / 6.6667), 2.0);
   vec3 g = mix(uGrassA, uGrassB, stripe);
-  g *= 1.0 + (cross - 0.5) * 0.035;
+  g *= 1.0 + (cross - 0.5) * 0.05;
   g *= 0.86 + 0.2*big + 0.08*mid + 0.07*(fine-0.5);
   float inField = 1.0 - step(0.0, sdRoundBox(p, vec2(26.667 + 6.0, 60.0 + 6.0), 0.5));
   vec3 apron = uApron * (0.88 + 0.16*big + 0.06*(fine-0.5));
@@ -82,8 +82,8 @@ function Grass({ grassA, grassB }: { grassA: THREE.Color; grassB: THREE.Color })
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uGrassA = { value: grassA }
       sh.uniforms.uGrassB = { value: grassB }
-      sh.uniforms.uApron = { value: new THREE.Color(0.085, 0.2, 0.06) }
-      sh.uniforms.uTrack = { value: new THREE.Color(0.36, 0.1, 0.06) }
+      sh.uniforms.uApron = { value: new THREE.Color(0.035, 0.1, 0.028) }
+      sh.uniforms.uTrack = { value: new THREE.Color(0.2, 0.05, 0.028) }
       sh.uniforms.uConcrete = { value: new THREE.Color(0.2, 0.2, 0.21) }
       sh.vertexShader = GRASS_VERT + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vField = position.xz;')
       sh.fragmentShader = GRASS_FRAG + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + GRASS_COLOR)
@@ -161,7 +161,7 @@ function buildNumbers(fontReady: boolean) {
   ctx.fillStyle = '#ffffff'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.font = `800 ${fontReady ? 250 : 210}px ${DISPLAY_FONT}`
+  ctx.font = `800 extra-condensed ${fontReady ? 250 : 210}px ${DISPLAY_FONT}`
   cells.forEach((s, i) => {
     // two digits split around the yard line like a real field
     ctx.fillText(s[0], i * cw + cw / 2 - 70, ch / 2 + 8)
@@ -214,7 +214,7 @@ function endZoneTexture(fill: THREE.Color, trim: THREE.Color, text: string, font
     ctx.fill()
   }
   ctx.globalAlpha = 1
-  ctx.font = `800 ${fontReady ? 300 : 240}px ${DISPLAY_FONT}`
+  ctx.font = `800 extra-condensed ${fontReady ? 300 : 240}px ${DISPLAY_FONT}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const label = text.toUpperCase()
@@ -235,7 +235,7 @@ function logoTexture(c1: THREE.Color, c2: THREE.Color, letter: string, fontReady
   ctx.beginPath(); ctx.arc(256, 256, 250, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill()
   ctx.beginPath(); ctx.arc(256, 256, 232, 0, Math.PI * 2); ctx.fillStyle = hex(c2); ctx.fill()
   ctx.beginPath(); ctx.arc(256, 256, 200, 0, Math.PI * 2); ctx.fillStyle = hex(c1); ctx.fill()
-  ctx.font = `800 ${fontReady ? 330 : 280}px ${DISPLAY_FONT}`
+  ctx.font = `800 extra-condensed ${fontReady ? 330 : 280}px ${DISPLAY_FONT}`
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
   ctx.lineWidth = 14; ctx.strokeStyle = hex(c2); ctx.strokeText(letter, 256, 278)
   ctx.fillStyle = '#ffffff'; ctx.fillText(letter, 256, 278)
@@ -405,8 +405,8 @@ function LightTowers() {
 }
 
 function PressBox({ color }: { color: THREE.Color }) {
-  const wall = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.78, 0.78, 0.76), roughness: 0.8 }), [])
-  const glass = useMemo(() => new THREE.MeshStandardMaterial({ color: '#223', emissive: new THREE.Color(1, 0.85, 0.6), emissiveIntensity: 0.6, roughness: 0.2 }), [])
+  const wall = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.4, 0.4, 0.4), roughness: 0.8 }), [])
+  const glass = useMemo(() => new THREE.MeshStandardMaterial({ color: '#112', emissive: new THREE.Color(1, 0.8, 0.5), emissiveIntensity: 0.35, roughness: 0.2 }), [])
   const trim = useMemo(() => new THREE.MeshStandardMaterial({ color, roughness: 0.6 }), [color])
   const x = -(HW + 21 + 22 * 0.85 + 2.5)
   const y = 22 * 0.42 + 6.5
@@ -424,11 +424,11 @@ function Scoreboard({ c1, c2, fontReady }: { c1: THREE.Color; c2: THREE.Color; f
     const [c, ctx] = canvas(1024, 512)
     ctx.fillStyle = '#0b0d12'; ctx.fillRect(0, 0, 1024, 512)
     ctx.fillStyle = hex(c1); ctx.fillRect(0, 0, 1024, 90)
-    ctx.font = `800 ${fontReady ? 72 : 60}px ${DISPLAY_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    ctx.font = `800 extra-condensed ${fontReady ? 72 : 60}px ${DISPLAY_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
     ctx.fillStyle = '#fff'; ctx.fillText('HOME', 256, 46); ctx.fillText('GUEST', 768, 46)
-    ctx.font = `700 ${fontReady ? 210 : 180}px ${DISPLAY_FONT}`
+    ctx.font = `700 extra-condensed ${fontReady ? 210 : 180}px ${DISPLAY_FONT}`
     ctx.fillStyle = '#ffcf3a'; ctx.fillText('00', 256, 250); ctx.fillText('00', 768, 250)
-    ctx.font = `700 ${fontReady ? 70 : 60}px ${DISPLAY_FONT}`
+    ctx.font = `700 extra-condensed ${fontReady ? 70 : 60}px ${DISPLAY_FONT}`
     ctx.fillStyle = '#ff6b3a'; ctx.fillText('DOWN 1   TO GO 10   QTR 1', 512, 430)
     return tex(c, 4)
   }, [c1, fontReady])
@@ -492,16 +492,16 @@ export function Sky() {
 // ------------------------------------------------------------------ assembled stadium
 
 export function Stadium({ colors, teamName = 'Gridiron', fontReady }: { colors: TeamColors; teamName?: string; fontReady: boolean }) {
-  const grassA = useMemo(() => new THREE.Color(0.11, 0.3, 0.075), [])
-  const grassB = useMemo(() => new THREE.Color(0.14, 0.36, 0.09), [])
+  const grassA = useMemo(() => new THREE.Color(0.048, 0.16, 0.032), [])
+  const grassB = useMemo(() => new THREE.Color(0.062, 0.2, 0.042), [])
   const lines = useMemo(() => buildLines(FIELD.hash), [])
-  const lineMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.93, 0.93, 0.9), roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -2 }), [])
+  const lineMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.93, 0.93, 0.9), roughness: 0.85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }), [])
   const numbers = useMemo(() => buildNumbers(fontReady), [fontReady])
   const ezFar = useMemo(() => endZoneTexture(colors.raw1, colors.raw2, teamName, fontReady), [colors, teamName, fontReady])
   const ezNear = useMemo(() => endZoneTexture(colors.raw2, colors.raw1, teamName, fontReady), [colors, teamName, fontReady])
   const logo = useMemo(() => logoTexture(colors.raw1, colors.raw2, teamName.trim()[0]?.toUpperCase() ?? 'G', fontReady), [colors, teamName, fontReady])
   const stands = useStands(colors)
-  const standMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.42, 0.44, 0.47), roughness: 0.55, metalness: 0.35 }), [])
+  const standMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.2, 0.21, 0.23), roughness: 0.6, metalness: 0.4 }), [])
   const groundMat = useMemo(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(0.03, 0.04, 0.03), roughness: 1 }), [])
   useEffect(() => () => { lines.dispose(); numbers.geom.dispose(); numbers.texture.dispose(); ezFar.dispose(); ezNear.dispose(); logo.dispose() }, [lines, numbers, ezFar, ezNear, logo])
 

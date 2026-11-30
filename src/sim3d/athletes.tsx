@@ -44,8 +44,8 @@ function bentPlane(w: number, h: number, rx: number, rz: number, front: 1 | -1) 
 }
 
 function buildGeometries() {
-  const torso = lathe([[0.0, -0.02], [0.15, -0.02], [0.155, 0.06], [0.175, 0.16], [0.205, 0.26], [0.25, 0.36], [0.285, 0.43], [0.27, 0.49], [0.19, 0.535], [0.08, 0.56], [0.0, 0.56]], 18, 0.6)
-  const hips = lathe([[0.0, -0.13], [0.12, -0.13], [0.165, -0.06], [0.17, 0.02], [0.155, 0.07], [0.0, 0.07]], 16, 0.72)
+  const torso = lathe([[0.0, -0.05], [0.168, -0.05], [0.165, 0.06], [0.175, 0.16], [0.205, 0.26], [0.25, 0.36], [0.285, 0.43], [0.27, 0.49], [0.19, 0.535], [0.08, 0.56], [0.0, 0.56]], 18, 0.64)
+  const hips = lathe([[0.0, -0.13], [0.12, -0.13], [0.16, -0.06], [0.158, 0.0], [0.15, 0.03], [0.0, 0.03]], 16, 0.66)
   const thigh = capsuleDown(0.088, 0.3)
   const shin = capsuleDown(0.06, 0.34)
   const shoe = new THREE.BoxGeometry(0.105, 0.08, 0.27, 1, 1, 1).translate(0, -0.04, 0.055)
@@ -62,8 +62,8 @@ function buildGeometries() {
   const mask = mergeGeometries(maskParts.map((g) => g.toNonIndexed()))!
   // racing stripe over the crown
   const stripe = new THREE.TorusGeometry(0.16, 0.024, 5, 26, Math.PI * 1.05).rotateY(Math.PI / 2).rotateX(-0.06).scale(1, 1, 1.12).translate(0, 0.012, -0.01)
-  const numFront = bentPlane(0.22, 0.2, 0.25, 0.25 * 0.6, 1).translate(0, 0.27, 0)
-  const numBack = bentPlane(0.28, 0.25, 0.26, 0.26 * 0.6, -1).translate(0, 0.3, 0)
+  const numFront = bentPlane(0.22, 0.2, 0.235, 0.235 * 0.64, 1).translate(0, 0.27, 0)
+  const numBack = bentPlane(0.28, 0.25, 0.25, 0.25 * 0.64, -1).translate(0, 0.3, 0)
   return { torso, hips, thigh, shin, shoe, upperArm, forearm, hand, neck, helmet, face, mask, stripe, numFront, numBack }
 }
 
@@ -74,7 +74,7 @@ function numberAtlas() {
   ctx.fillStyle = '#fff'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.font = '800 86px "Barlow Condensed", "Arial Narrow", Impact, sans-serif'
+  ctx.font = '400 80px Graduate, "Archivo Variable", serif'
   for (let n = 0; n < 100; n++) {
     const col = n % 10, row = Math.floor(n / 10)
     ctx.fillText(String(n), col * 102.4 + 51.2, row * 102.4 + 56, 96)
@@ -120,7 +120,7 @@ function makeRig(): Rig {
   head.add(eyes)
   const mk = (side: 1 | -1) => {
     // side +1 = player's left (+x when facing +z)
-    const sh = o(); sh.position.set(side * 0.245, 0.43, -0.01); chest.add(sh)
+    const sh = o(); sh.position.set(side * 0.228, 0.44, -0.01); chest.add(sh)
     const el = o(); el.position.set(0, -0.3, 0); sh.add(el)
     const ha = o(); ha.position.set(0, -0.28, 0); el.add(ha)
     const hp = o(); hp.position.set(side * 0.095, -0.06, 0); pelvis.add(hp)
@@ -266,7 +266,8 @@ function applyPose(r: Rig, p: Float32Array, st: Static) {
 
 type PartKey = 'torso' | 'hips' | 'thigh' | 'shin' | 'shoe' | 'upperArm' | 'forearm' | 'hand' | 'neck' | 'helmet' | 'face' | 'mask' | 'stripe' | 'numFront' | 'numBack'
 
-export function Athletes({ colors, homeTeam, selected, hidden, onPick }: {
+export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady }: {
+  fontReady: boolean
   colors: TeamColors
   homeTeam: 'O' | 'D'
   selected: number
@@ -276,7 +277,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick }: {
   const { sim, pb, rig, overrides } = useScene()
   const n = sim.players.length
   const geoms = useMemo(buildGeometries, [])
-  const atlas = useMemo(numberAtlas, [])
+  const atlas = useMemo(() => numberAtlas(), [fontReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const statics: Static[] = useMemo(() => {
     const passes = sim.events.filter((e) => e.kind === 'pass')
