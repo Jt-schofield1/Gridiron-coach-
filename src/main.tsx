@@ -7,3 +7,6 @@ import './index.css'
 import App from './App'
 
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+
+// Ask the browser not to evict our local data (Safari can clear storage of non-persisted sites).
+navigator.storage?.persist?.().catch(() => {})
