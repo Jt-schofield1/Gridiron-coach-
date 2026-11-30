@@ -6,10 +6,10 @@ import Onboarding from './onboarding/Onboarding'
 import Home from './home/Home'
 import RosterPage from './roster/RosterPage'
 import DepthPage from './roster/DepthPage'
-import Placeholder from './app/Placeholder'
 import SimRoute from './sim3d/SimRoute'
 import { lazy, Suspense } from 'react'
 const PlaybookPage = lazy(() => import('./playbook/PlaybookPage'))
+const FilmRoom = lazy(() => import('./film/FilmRoom'))
 
 function Gate({ children }: { children: ReactNode }) {
   const { team, loaded } = useApp()
@@ -28,7 +28,7 @@ const router = createBrowserRouter([
       { path: 'depth', element: <DepthPage /> },
       { path: 'playbook', element: <Suspense fallback={null}><div className="h-full"><PlaybookPage /></div></Suspense> },
       { path: 'sim', element: <SimRoute /> },
-      { path: 'film', element: <Placeholder title="Film" /> },
+      { path: 'film', element: <Suspense fallback={null}><div className="h-full"><FilmRoom /></div></Suspense> },
     ],
   },
 ])
