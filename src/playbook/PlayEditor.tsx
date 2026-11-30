@@ -1,0 +1,810 @@
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import {
+  ChevronLeft, FlipHorizontal2, Keyboard, PanelRightClose, PanelRightOpen, Pause, ZoomIn, ZoomOut, Play as PlayIcon, Plus, Redo2, RotateCcw, Trash2, Undo2, X,
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Button, Field, inputCls, spring } from '../ui/kit'
+import { DEFENSE_FRONTS, OFFENSE_FORMATIONS } from './formations'
+import {
+  actionChains, dist, fitAspect, mirrorPlay, playBounds, type Box, movePlayer, pathD, polylineD, polylineDistance, samplePath, snapPoint, snapPosition, type Guide,
+} from './geometry'
+import * as H from './history'
+import { type Action, type ActionKind, type Play, type PlayPlayer, type Vec } from './model'
+import { addAction, addPlayer, ballRole, buildAction, removeAction, removePlayer, setBallTo, strokeToPath, updatePlayer } from './edit'
+import { PlayDiagram, PLAYER_R } from './PlayDiagram'
+import { formationPlayers, formationsFor, savePlay } from './plays'
+import { ballAt, buildTimeline, positionsAt } from './timeline'
+import { TOOL_INFO, TOOLS_BY_SIDE, ToolIcon, type Tool } from './ToolIcon'
+
+type Draft = { playerId: string; kind: ActionKind; mode: 'drag' | 'taps'; raw: Vec[]; points: Vec[]; hover?: Vec }
+type Drag =
+  | { type: 'player'; pointerId: number; id: string; startP: Vec; startAt: Vec; moved: boolean }
+  | { type: 'handle'; pointerId: number; id: string; action: number; point: number }
+  | { type: 'draw'; pointerId: number; startP: Vec; moved: boolean }
+
+const TYPES: NonNullable<Play['type']>[] = ['run', 'pass', 'rpo', 'screen', 'coverage', 'pressure', 'kick']
+const KIND_LABEL: Record<ActionKind, string> = {
+  route: 'Route', block: 'Block', motion: 'Motion', run: 'Run', pass: 'Drop', handoff: 'Mesh', blitz: 'Rush', zone: 'Zone', man: 'Man',
+}
+
+const toolKind = (tool: Tool, team: 'O' | 'D'): ActionKind | null => {
+  if (tool === 'select') return null
+  if (team === 'D' && tool === 'route') return 'blitz'
+  if (team === 'O' && (tool === 'blitz' || tool === 'zone' || tool === 'man')) return tool === 'blitz' ? 'route' : null
+  return tool
+}
+
+export interface PlayEditorProps {
+  play: Play
+  onClose: () => void
+  onDelete?: (id: string) => void
+}
+
+export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorProps) {
+  // The editor owns the play while open; later prop updates (our own autosaves echoing back from Dexie) are ignored.
+  const [initial] = useState(initialProp)
+  const [hist, setHist] = useState(() => H.initHistory(initial))
+  const play = hist.present
+  const [tool, setTool] = useState<Tool>('select')
+  const [curve, setCurve] = useState(false)
+  const [sel, setSel] = useState<{ id: string; action: number | null } | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [guides, setGuides] = useState<Guide[]>([])
+  const [anim, setAnim] = useState<{ t: number; playing: boolean; rate: number } | null>(null)
+  const [panelOpen, setPanelOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1000)
+  const [tab, setTab] = useState<'play' | 'player'>('play')
+  const [ghost, setGhost] = useState<string>('')
+  const [showKeys, setShowKeys] = useState(false)
+  const [saved, setSaved] = useState<'saved' | 'saving'>('saved')
+  const [toast, setToast] = useState<string | null>(null)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const [zoom, setZoom] = useState<Box | null>(null)
+  const aspectRef = useRef(1.5)
+  const drag = useRef<Drag | null>(null)
+  const lastPen = useRef(0)
+  const lastHandleTap = useRef<{ key: string; t: number } | null>(null)
+  const reduce = useReducedMotion()
+
+  // ------------------------------------------------------------ history helpers
+  const commit = useCallback((fn: (p: Play) => Play) => setHist((h) => H.commit(h, fn(h.present))), [])
+  const replaceP = useCallback((fn: (p: Play) => Play) => setHist((h) => H.replace(h, fn(h.present))), [])
+  const undo = useCallback(() => { setDraft(null); setHist((h) => H.undo(h)) }, [])
+  const redo = useCallback(() => setHist((h) => H.redo(h)), [])
+
+  // ------------------------------------------------------------ autosave
+  const latest = useRef(play)
+  useEffect(() => { latest.current = play }, [play])
+  useEffect(() => {
+    if (hist.pending) return
+    if (play === initial) return
+    setSaved('saving')
+    const t = setTimeout(() => { void savePlay(play).then(() => setSaved('saved')) }, 450)
+    return () => clearTimeout(t)
+  }, [play, hist.pending, initial])
+  useEffect(() => () => { if (latest.current !== initial) void savePlay(latest.current) }, [initial])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 2600)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // ------------------------------------------------------------ zoom (fit the play to the canvas; frozen while editing so nothing jumps)
+  const fitBox = useCallback((aspect: number) => fitAspect(playBounds(latest.current, 3), aspect, 24), [])
+  useEffect(() => {
+    const el = mainRef.current
+    if (!el) return
+    let first = true
+    const ro = new ResizeObserver(([e]) => {
+      const { width, height } = e.contentRect
+      if (!width || !height) return
+      aspectRef.current = width / height
+      // Portrait iPad: the full field width leaves players tiny, so start zoomed.
+      if (first && aspectRef.current < 1.1) setZoom(fitBox(aspectRef.current))
+      else setZoom((z) => (z ? fitBox(aspectRef.current) : z))
+      first = false
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [fitBox])
+  const toggleZoom = useCallback(() => setZoom((z) => (z ? null : fitBox(aspectRef.current))), [fitBox])
+
+  // ------------------------------------------------------------ animation
+  const timeline = useMemo(() => buildTimeline(play), [play])
+  useEffect(() => {
+    if (!anim?.playing) return
+    let raf = 0
+    let last = performance.now()
+    const step = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+      setAnim((a) => {
+        if (!a || !a.playing) return a
+        const t = a.t + dt * a.rate
+        return t >= timeline.end ? { ...a, t: timeline.end, playing: false } : { ...a, t }
+      })
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [anim?.playing, timeline.end])
+  const positions = useMemo(() => (anim ? positionsAt(play, timeline, anim.t) : undefined), [anim, play, timeline])
+  const ball = useMemo(() => (anim && positions ? ballAt(play, positions, anim.t) : null), [anim, positions, play])
+
+  const toggleAnimate = useCallback(() => {
+    setDraft(null)
+    setAnim((a) => {
+      if (!a) return { t: timeline.start, playing: true, rate: reduce ? 0.6 : 1 }
+      if (a.playing) return { ...a, playing: false }
+      return { ...a, t: a.t >= timeline.end - 0.01 ? timeline.start : a.t, playing: true }
+    })
+  }, [timeline, reduce])
+
+  // ------------------------------------------------------------ actions
+  const selected = sel ? play.players.find((p) => p.id === sel.id) ?? null : null
+  const tools = TOOLS_BY_SIDE[play.side]
+
+  const flip = useCallback(() => { commit(mirrorPlay); setToast('Play flipped') }, [commit])
+
+  const finishDraft = useCallback((d: Draft | null = draft) => {
+    if (!d) return
+    setDraft(null)
+    const path = d.mode === 'drag' ? strokeToPath(d.raw, curve) : d.points
+    const a = buildAction(latest.current, d.playerId, d.kind, path, curve)
+    if (!a) {
+      if (d.kind === 'man') setToast('End a man line on the receiver to cover')
+      return
+    }
+    commit((p) => updatePlayer(p, d.playerId, (pl) => addAction(pl, a)))
+    const pl = latest.current.players.find((x) => x.id === d.playerId)
+    const idx = pl ? addAction(pl, a).actions.indexOf(a) : null
+    setSel({ id: d.playerId, action: idx })
+  }, [draft, curve, commit])
+
+  const deleteSelection = useCallback(() => {
+    if (!sel || !selected) return
+    if (sel.action != null && selected.actions[sel.action]) {
+      commit((p) => updatePlayer(p, sel.id, (pl) => removeAction(pl, sel.action!)))
+      setSel({ id: sel.id, action: null })
+    } else if (selected.actions.length) {
+      commit((p) => updatePlayer(p, sel.id, (pl) => ({ ...pl, actions: [] })))
+    }
+  }, [sel, selected, commit])
+
+  const nudge = useCallback((dx: number, dy: number) => {
+    if (!sel) return
+    commit((p) => updatePlayer(p, sel.id, (pl) => movePlayer(pl, snapPoint({ x: pl.at.x + dx, y: pl.at.y + dy }))))
+  }, [sel, commit])
+
+  // ------------------------------------------------------------ pointer input
+  const toField = (e: { clientX: number; clientY: number }): Vec => {
+    const svg = svgRef.current!
+    const m = svg.getScreenCTM()
+    if (!m) return { x: 0, y: 0 }
+    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse())
+    return { x: pt.x, y: -pt.y }
+  }
+  const hitR = (e: RPointerEvent) => (e.pointerType === 'touch' ? 2 : e.pointerType === 'pen' ? 1.4 : 1.25)
+
+  const hitPlayer = (p: Vec, r: number): PlayPlayer | null => {
+    let best: PlayPlayer | null = null
+    let bd = r
+    for (const pl of play.players) { const d = dist(pl.at, p); if (d < bd) { bd = d; best = pl } }
+    return best
+  }
+  const hitHandle = (p: Vec, r: number) => {
+    if (!selected) return null
+    let best: { action: number; point: number } | null = null
+    let bd = r
+    selected.actions.forEach((a, ai) => {
+      if (a.kind === 'man') return
+      a.path.forEach((q, pi) => { const d = dist(q, p); if (d < bd) { bd = d; best = { action: ai, point: pi } } })
+    })
+    return best as { action: number; point: number } | null
+  }
+  const hitAction = (p: Vec, r: number) => {
+    let best: { id: string; action: number } | null = null
+    let bd = r
+    for (const pl of play.players) for (const { action, index, points } of actionChains(pl)) {
+      if (points.length < 2) continue
+      const d = polylineDistance(p, samplePath(points, action.style ?? 'sharp'))
+      if (d < bd) { bd = d; best = { id: pl.id, action: index } }
+    }
+    return best as { id: string; action: number } | null
+  }
+
+  const onPointerDown = (e: RPointerEvent<SVGSVGElement>) => {
+    if (anim) return
+    if (e.pointerType === 'pen') lastPen.current = performance.now()
+    else if (e.pointerType === 'touch' && performance.now() - lastPen.current < 1200) return // palm rejection
+    if (drag.current) return
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    const p = toField(e)
+    const r = hitR(e)
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+
+    if (draft?.mode === 'taps') {
+      const last = draft.points[draft.points.length - 1]
+      const q = snapPoint(p)
+      if (last && dist(last, p) < r * 0.9) { finishDraft(); return }
+      setDraft({ ...draft, points: [...draft.points, q], hover: undefined })
+      return
+    }
+
+    if (tool === 'select') {
+      const h = hitHandle(p, r * 0.9)
+      if (h && sel) {
+        const key = `${sel.id}-${h.action}-${h.point}`
+        const now = performance.now()
+        if (lastHandleTap.current?.key === key && now - lastHandleTap.current.t < 350) {
+          // double tap a cut point: remove it (or the whole action if it was the last point)
+          commit((pl) => updatePlayer(pl, sel.id, (x) => {
+            const a = x.actions[h.action]
+            if (a.path.length <= 1) return removeAction(x, h.action)
+            return { ...x, actions: x.actions.map((aa, i) => (i === h.action ? { ...aa, path: aa.path.filter((_, j) => j !== h.point) } : aa)) }
+          }))
+          lastHandleTap.current = null
+          return
+        }
+        lastHandleTap.current = { key, t: now }
+        setHist((x) => H.begin(x))
+        drag.current = { type: 'handle', pointerId: e.pointerId, id: sel.id, action: h.action, point: h.point }
+        setSel({ id: sel.id, action: h.action })
+        return
+      }
+      const pl = hitPlayer(p, r)
+      if (pl) {
+        setHist((x) => H.begin(x))
+        drag.current = { type: 'player', pointerId: e.pointerId, id: pl.id, startP: p, startAt: pl.at, moved: false }
+        setSel({ id: pl.id, action: null })
+        if (!panelOpen || tab === 'player' || window.innerWidth >= 1000) setTab('player')
+        return
+      }
+      const a = hitAction(p, r * 0.6)
+      if (a) { setSel(a); setTab('player'); return }
+      setSel(null)
+      return
+    }
+
+    // drawing tools
+    const pl = hitPlayer(p, r)
+    if (!pl) {
+      setToast('Start on a player: ' + TOOL_INFO[tool].hint)
+      return
+    }
+    const kind = toolKind(tool, pl.team)
+    if (!kind) { setToast(`${TOOL_INFO[tool].label} is for the other side of the ball`); return }
+    setSel({ id: pl.id, action: null })
+    setTab('player')
+    setDraft({ playerId: pl.id, kind, mode: 'drag', raw: [pl.at], points: [] })
+    drag.current = { type: 'draw', pointerId: e.pointerId, startP: p, moved: false }
+  }
+
+  const onPointerMove = (e: RPointerEvent<SVGSVGElement>) => {
+    if (anim) return
+    const d = drag.current
+    if (!d) {
+      if (draft?.mode === 'taps' && e.pointerType !== 'touch') {
+        const q = snapPoint(toField(e))
+        if (!draft.hover || dist(draft.hover, q) > 0.01) setDraft({ ...draft, hover: q })
+      }
+      return
+    }
+    if (d.pointerId !== e.pointerId) return
+    const p = toField(e)
+    if (d.type === 'player') {
+      if (!d.moved && dist(p, d.startP) < 0.35) return
+      d.moved = true
+      const raw = { x: d.startAt.x + p.x - d.startP.x, y: d.startAt.y + p.y - d.startP.y }
+      const me = play.players.find((x) => x.id === d.id)
+      if (!me) return
+      const snap = snapPosition(raw, me.team, play.players.filter((x) => x.id !== d.id))
+      setGuides(snap.guides)
+      replaceP((pp) => updatePlayer(pp, d.id, (pl) => movePlayer(pl, snap.at)))
+    } else if (d.type === 'handle') {
+      const q = snapPoint(p)
+      replaceP((pp) => updatePlayer(pp, d.id, (pl) => ({
+        ...pl,
+        actions: pl.actions.map((a, i) => (i === d.action ? { ...a, path: a.path.map((v, j) => (j === d.point ? q : v)) } : a)),
+      })))
+    } else if (d.type === 'draw' && draft) {
+      if (!d.moved && dist(p, d.startP) < 0.6) return
+      d.moved = true
+      const events = (e.nativeEvent as PointerEvent).getCoalescedEvents?.() ?? []
+      const pts = events.length ? events.map((ev) => toField(ev)) : [p]
+      setDraft((dr) => (dr ? { ...dr, raw: [...dr.raw, ...pts] } : dr))
+    }
+  }
+
+  const onPointerUp = (e: RPointerEvent<SVGSVGElement>) => {
+    const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
+    drag.current = null
+    if (d.type === 'player' || d.type === 'handle') {
+      setHist((x) => H.end(x))
+      setGuides([])
+    } else if (d.type === 'draw' && draft) {
+      if (!d.moved) setDraft({ ...draft, mode: 'taps', points: [] })
+      else finishDraft({ ...draft, raw: [...draft.raw, toField(e)] })
+    }
+  }
+
+  const onPointerCancel = (e: RPointerEvent<SVGSVGElement>) => {
+    const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
+    drag.current = null
+    setGuides([])
+    if (d.type === 'draw') setDraft(null)
+    else setHist((x) => H.end(x))
+  }
+
+  // ------------------------------------------------------------ keyboard
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) {
+        if (e.key === 'Escape') el.blur()
+        return
+      }
+      const mod = e.metaKey || e.ctrlKey
+      const k = e.key.toLowerCase()
+      if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return }
+      if (mod && k === 'y') { e.preventDefault(); redo(); return }
+      if (mod && k === 's') { e.preventDefault(); void savePlay(latest.current).then(() => { setSaved('saved'); setToast('Saved') }); return }
+      if (mod) return
+      if (e.key === 'Escape') {
+        if (draft) setDraft(null)
+        else if (anim) setAnim(null)
+        else if (tool !== 'select') setTool('select')
+        else setSel(null)
+        return
+      }
+      if (e.key === 'Enter' && draft) { e.preventDefault(); finishDraft(); return }
+      if (e.key === ' ') { e.preventDefault(); toggleAnimate(); return }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        if (draft?.mode === 'taps' && draft.points.length) setDraft({ ...draft, points: draft.points.slice(0, -1) })
+        else deleteSelection()
+        return
+      }
+      if (e.key.startsWith('Arrow') && sel) {
+        e.preventDefault()
+        const s = e.shiftKey ? 2 : 0.5
+        nudge(e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0, e.key === 'ArrowUp' ? s : e.key === 'ArrowDown' ? -s : 0)
+        return
+      }
+      if (k === 'c') { setCurve((c) => !c); return }
+      if (k === 'f') { flip(); return }
+      if (k === 'i') { setPanelOpen((o) => !o); return }
+      if (k === '0') { toggleZoom(); return }
+      if (e.key === '?') { setShowKeys((s) => !s); return }
+      const t = (Object.keys(TOOL_INFO) as Tool[]).find((x) => TOOL_INFO[x].key.toLowerCase() === k)
+      if (t && tools.includes(t)) { setDraft(null); setTool(t) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [draft, anim, tool, sel, tools, undo, redo, finishDraft, toggleAnimate, deleteSelection, nudge, flip, toggleZoom])
+
+  // ------------------------------------------------------------ derived render bits
+  const ghostPlayers = useMemo(() => {
+    if (!ghost) return undefined
+    const side = play.side === 'D' ? 'O' : 'D'
+    return formationPlayers(side, ghost)
+  }, [ghost, play.side])
+
+  const draftPts: Vec[] | null = draft
+    ? (() => {
+      const pl = play.players.find((p) => p.id === draft.playerId)
+      if (!pl) return null
+      const start = actionChains(pl).filter((c) => (draft.kind === 'motion' ? false : c.action.kind === 'motion')).at(-1)?.points.at(-1) ?? pl.at
+      if (draft.mode === 'drag') return draft.raw.length > 1 ? [start, ...draft.raw.slice(1)] : null
+      return [start, ...draft.points, ...(draft.hover ? [draft.hover] : [])]
+    })()
+    : null
+
+  const handles = !anim && tool === 'select' && selected
+    ? selected.actions.flatMap((a, ai) => (a.kind === 'man' ? [] : a.path.map((q, pi) => ({ q, ai, pi }))))
+    : []
+
+  const ghostOptions = play.side === 'D' ? Object.keys(OFFENSE_FORMATIONS) : play.side === 'O' ? Object.keys(DEFENSE_FRONTS) : []
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-bg text-ink" data-testid="play-editor">
+      {/* ------------------------------------------------ top bar */}
+      <header className="flex min-h-16 items-center gap-1.5 border-b border-line bg-surface px-2 sm:gap-2 sm:px-3">
+        <Button variant="ghost" className="px-3" onClick={onClose} aria-label="Back to playbook">
+          <ChevronLeft className="size-5" /><span className="hidden md:inline">Playbook</span>
+        </Button>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {play.callNumber !== undefined && (
+            <span className="font-display grid h-9 min-w-9 place-items-center rounded-lg bg-primary px-2 text-xl font-bold text-on-primary">{play.callNumber}</span>
+          )}
+          <input aria-label="Play name" value={play.name} onChange={(e) => replaceP((p) => ({ ...p, name: e.target.value }))}
+            onFocus={() => setHist((h) => H.begin(h))} onBlur={() => setHist((h) => H.end(h))}
+            className="font-display min-h-11 w-full min-w-0 truncate rounded-lg bg-transparent px-2 text-2xl font-bold uppercase tracking-wide outline-none hover:bg-surface-2 focus:bg-surface-2" />
+          <span className="hidden shrink-0 text-xs font-medium text-muted lg:inline" aria-live="polite">{saved === 'saving' ? 'Saving…' : 'Saved'}</span>
+        </div>
+        <IconBtn label="Undo (⌘Z)" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
+        <IconBtn label="Redo (⇧⌘Z)" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
+        <IconBtn label="Flip play (F)" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
+        <IconBtn label={zoom ? 'Show whole field (0)' : 'Zoom to play (0)'} onClick={toggleZoom}>{zoom ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}</IconBtn>
+        <IconBtn label="Keyboard shortcuts (?)" onClick={() => setShowKeys((s) => !s)} className="hidden lg:inline-flex"><Keyboard className="size-5" /></IconBtn>
+        <Button onClick={toggleAnimate} className="px-4" aria-label={anim?.playing ? 'Pause animation' : 'Animate play'} data-testid="animate">
+          {anim?.playing ? <Pause className="size-5" /> : <PlayIcon className="size-5" />}
+          <span className="hidden sm:inline">{anim?.playing ? 'Pause' : 'Animate'}</span>
+        </Button>
+        <IconBtn label={panelOpen ? 'Hide details (I)' : 'Show details (I)'} onClick={() => setPanelOpen((o) => !o)}>
+          {panelOpen ? <PanelRightClose className="size-5" /> : <PanelRightOpen className="size-5" />}
+        </IconBtn>
+      </header>
+
+      <div className="relative flex min-h-0 flex-1">
+        {/* ------------------------------------------------ tool rail */}
+        <nav aria-label="Drawing tools" className="z-10 flex w-[76px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-line bg-surface py-2">
+          {tools.map((t) => (
+            <ToolButton key={t} tool={t} on={tool === t} onClick={() => { setDraft(null); setAnim(null); setTool(t) }} />
+          ))}
+          <div className="my-1 h-px w-10 bg-line" />
+          <button type="button" onClick={() => setCurve((c) => !c)} aria-pressed={curve} title="Curved paths (C)"
+            className={`flex min-h-14 w-[60px] flex-col items-center justify-center rounded-xl text-[11px] font-semibold transition-colors ${curve ? 'bg-primary-soft text-on-primary-soft' : 'text-muted hover:bg-surface-2'}`}>
+            <svg viewBox="0 0 24 24" className="size-6" aria-hidden="true">
+              {curve ? <path d="M4 20C4 9 12 4 20 4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+                : <path d="M4 20V10L20 4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />}
+            </svg>
+            {curve ? 'Curve' : 'Sharp'}
+          </button>
+        </nav>
+
+        {/* ------------------------------------------------ field */}
+        <main ref={mainRef} className="relative min-w-0 flex-1 bg-surface-2">
+          <PlayDiagram
+            play={play} svgRef={svgRef} yardLabels view={zoom ?? 'full'} selectedId={anim ? null : sel?.id ?? null} selectedAction={sel?.action ?? null}
+            positions={positions} dimActions={!!anim} ball={ball} ghost={ghostPlayers}
+            className={`absolute inset-0 size-full touch-none select-none ${tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}`}
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
+            onDoubleClick={() => { if (draft?.mode === 'taps') finishDraft() }}
+            data-testid="field" title={play.name}
+          >
+            {guides.map((g, i) => g.axis === 'x'
+              ? <line key={i} x1={g.value} x2={g.value} y1={-60} y2={60} strokeWidth={0.12} strokeDasharray="0.5 0.4" style={{ stroke: 'var(--primary-ui)' }} />
+              : <line key={i} x1={-30} x2={30} y1={-g.value} y2={-g.value} strokeWidth={0.12} strokeDasharray="0.5 0.4" style={{ stroke: 'var(--primary-ui)' }} />)}
+            {draftPts && draft && (
+              <g pointerEvents="none">
+                <path d={draft.mode === 'drag' ? polylineD(draftPts) : pathD(draftPts, curve ? 'curve' : 'sharp')} strokeWidth={0.26} strokeLinecap="round" strokeLinejoin="round"
+                  fill="none" style={{ stroke: 'var(--primary-ui)' }} strokeDasharray={draft.mode === 'taps' ? '0.7 0.4' : undefined} />
+                {draft.mode === 'taps' && draft.points.map((q, i) => (
+                  <circle key={i} cx={q.x} cy={-q.y} r={0.42} style={{ fill: 'var(--primary-ui)' }} />
+                ))}
+              </g>
+            )}
+            {handles.map(({ q, ai, pi }) => (
+              <g key={`${ai}-${pi}`} pointerEvents="none">
+                <circle cx={q.x} cy={-q.y} r={0.95} style={{ fill: 'var(--primary-ui)' }} fillOpacity={0.16} />
+                <circle cx={q.x} cy={-q.y} r={0.5} strokeWidth={0.16} style={{ fill: 'var(--surface)', stroke: 'var(--primary-ui)' }} />
+              </g>
+            ))}
+            {draft && (() => {
+              const pl = play.players.find((p) => p.id === draft.playerId)
+              return pl ? <circle cx={pl.at.x} cy={-pl.at.y} r={PLAYER_R + 0.55} strokeWidth={0.2} fill="none" style={{ stroke: 'var(--primary-ui)' }} pointerEvents="none" /> : null
+            })()}
+          </PlayDiagram>
+
+          {/* floating: tool hint / tap-tap pill */}
+          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+            <AnimatePresence mode="popLayout">
+              {draft?.mode === 'taps' ? (
+                <motion.div key="taps" initial={{ y: -12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}
+                  className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-line bg-surface p-1.5 pl-4 shadow-lg" data-testid="taps-pill">
+                  <span className="mr-2 text-sm font-semibold">{draft.points.length ? `${draft.points.length} point${draft.points.length > 1 ? 's' : ''} · tap last point to finish` : `Tap the field to add ${KIND_LABEL[draft.kind].toLowerCase()} points`}</span>
+                  <Button variant="ghost" className="min-h-10 px-3 text-sm" disabled={!draft.points.length} onClick={() => setDraft({ ...draft, points: draft.points.slice(0, -1) })}>Back</Button>
+                  <Button variant="ghost" className="min-h-10 px-3 text-sm" onClick={() => setDraft(null)}>Cancel</Button>
+                  <Button className="min-h-10 px-4 text-sm" disabled={!draft.points.length} onClick={() => finishDraft()}>Done</Button>
+                </motion.div>
+              ) : tool !== 'select' && !anim ? (
+                <motion.div key={`hint-${tool}`} initial={{ y: -12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}
+                  className="rounded-full border border-line bg-surface/95 px-4 py-2 text-sm font-medium text-muted shadow-sm">
+                  {TOOL_INFO[tool].hint}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
+
+          {/* animation scrubber */}
+          <AnimatePresence>
+            {anim && (
+              <motion.div initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={spring}
+                className="absolute inset-x-3 bottom-3 mx-auto flex max-w-2xl items-center gap-2 rounded-2xl border border-line bg-surface p-2 shadow-lg" data-testid="scrubber">
+                <IconBtn label={anim.playing ? 'Pause' : 'Play'} onClick={toggleAnimate}>{anim.playing ? <Pause className="size-5" /> : <PlayIcon className="size-5" />}</IconBtn>
+                <IconBtn label="Restart" onClick={() => setAnim({ ...anim, t: timeline.start, playing: true })}><RotateCcw className="size-5" /></IconBtn>
+                <input type="range" aria-label="Play time" className="h-11 min-w-0 flex-1 accent-[var(--primary)]" min={timeline.start} max={timeline.end} step={0.01} value={anim.t}
+                  onChange={(e) => setAnim({ ...anim, t: Number(e.target.value), playing: false })} />
+                <span className="w-16 text-right font-mono text-sm tabular-nums text-muted">{anim.t < 0 ? 'pre' : `${anim.t.toFixed(1)}s`}</span>
+                <button type="button" className="min-h-11 rounded-xl px-3 text-sm font-semibold hover:bg-surface-2"
+                  onClick={() => setAnim({ ...anim, rate: anim.rate === 1 ? 0.5 : anim.rate === 0.5 ? 0.25 : 1 })} aria-label="Playback speed">{anim.rate}×</button>
+                <IconBtn label="Close animation" onClick={() => setAnim(null)}><X className="size-5" /></IconBtn>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {toast && (
+              <motion.div role="status" initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 16, opacity: 0 }} transition={spring}
+                className={`pointer-events-none absolute inset-x-0 mx-auto w-fit max-w-[90%] rounded-full bg-ink px-4 py-2 text-sm font-semibold text-bg shadow-lg ${anim ? 'bottom-24' : 'bottom-4'}`}>
+                {toast}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {showKeys && <Shortcuts onClose={() => setShowKeys(false)} />}
+          </AnimatePresence>
+        </main>
+
+        {/* ------------------------------------------------ inspector */}
+        <AnimatePresence initial={false}>
+          {panelOpen && (
+            <motion.aside key="inspector" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={spring}
+              className="absolute inset-y-0 right-0 z-20 flex w-[min(340px,88vw)] flex-col border-l border-line bg-surface shadow-xl lg:static lg:shadow-none"
+              aria-label="Play details">
+              <div className="flex gap-1 border-b border-line p-2" role="tablist">
+                {(['play', 'player'] as const).map((t) => (
+                  <button key={t} role="tab" aria-selected={tab === t} type="button" onClick={() => setTab(t)}
+                    className="relative min-h-11 flex-1 rounded-xl text-sm font-semibold">
+                    {tab === t && <motion.span layoutId="insp-tab" transition={spring} className="absolute inset-0 rounded-xl bg-surface-2" />}
+                    <span className={`relative ${tab === t ? 'text-ink' : 'text-muted'}`}>{t === 'play' ? 'Play' : selected ? `Player · ${selected.pos}` : 'Player'}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex-1 overflow-y-auto p-4">
+                {tab === 'play'
+                  ? <PlayPanel play={play} commit={commit} replace={replaceP} setHist={setHist} ghost={ghost} setGhost={setGhost} ghostOptions={ghostOptions}
+                    onAddPlayer={(team) => { const r = addPlayer(latest.current, team); commit(() => r.play); setSel({ id: r.id, action: null }); setTab('player') }}
+                    onDelete={onDelete ? () => onDelete(play.id) : undefined} />
+                  : selected
+                    ? <PlayerPanel play={play} pl={selected} selAction={sel?.action ?? null} setSelAction={(a) => setSel({ id: selected.id, action: a })}
+                      commit={commit} onRemove={() => { commit((p) => removePlayer(p, selected.id)); setSel(null) }} />
+                    : <p className="text-sm text-muted">Tap a player on the field to edit his alignment, assignment and ball role.</p>}
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- pieces
+
+function IconBtn({ label, children, className = '', ...rest }: { label: string; children: ReactNode; className?: string; onClick?: () => void; disabled?: boolean }) {
+  return (
+    <motion.button type="button" whileTap={{ scale: 0.92 }} transition={spring} aria-label={label} title={label}
+      className={`inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink transition-colors hover:bg-surface-2 disabled:opacity-30 ${className}`} {...rest}>
+      {children}
+    </motion.button>
+  )
+}
+
+function ToolButton({ tool, on, onClick }: { tool: Tool; on: boolean; onClick: () => void }) {
+  const info = TOOL_INFO[tool]
+  return (
+    <motion.button type="button" onClick={onClick} whileTap={{ scale: 0.93 }} transition={spring} aria-pressed={on} title={`${info.label} (${info.key})`}
+      data-tool={tool} className="relative flex min-h-14 w-[60px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold">
+      {on && <motion.span layoutId="tool-on" transition={spring} className="absolute inset-0 rounded-xl bg-primary" />}
+      <span className={`relative flex flex-col items-center gap-0.5 ${on ? 'text-on-primary' : 'text-ink'}`}>
+        <ToolIcon tool={tool} />
+        {info.label}
+      </span>
+    </motion.button>
+  )
+}
+
+function Section({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <section className="mb-5">
+      <div className="mb-2 flex items-center justify-between">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-muted">{title}</h3>
+        {aside}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+const selectCls = `${inputCls} appearance-none pr-8`
+
+function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptions, onAddPlayer, onDelete }: {
+  play: Play; commit: (fn: (p: Play) => Play) => void; replace: (fn: (p: Play) => Play) => void
+  setHist: (fn: (h: H.History<Play>) => H.History<Play>) => void
+  ghost: string; setGhost: (g: string) => void; ghostOptions: string[]; onAddPlayer: (team: 'O' | 'D') => void; onDelete?: () => void
+}) {
+  const [tag, setTag] = useState('')
+  const typing = { onFocus: () => setHist((h) => H.begin(h)), onBlur: () => setHist((h) => H.end(h)) }
+  const formations = formationsFor(play.side)
+  const addTag = () => {
+    const t = tag.trim().toLowerCase()
+    if (t && !play.tags.includes(t)) commit((p) => ({ ...p, tags: [...p.tags, t] }))
+    setTag('')
+  }
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-[96px_1fr] gap-3">
+        <Field label="Call #">
+          <input className={inputCls} inputMode="numeric" value={play.callNumber ?? ''} aria-label="Call number" {...typing}
+            onChange={(e) => { const n = parseInt(e.target.value, 10); replace((p) => ({ ...p, callNumber: Number.isFinite(n) ? n : undefined })) }} />
+        </Field>
+        <Field label="Concept">
+          <input className={inputCls} value={play.concept ?? ''} placeholder="Power, Mesh, Cover 3…" {...typing}
+            onChange={(e) => replace((p) => ({ ...p, concept: e.target.value || undefined }))} />
+        </Field>
+      </div>
+      <Field label="Formation" hint="Changing it re-aligns every player (undo brings the old one back).">
+        <select className={selectCls} value={formations.includes(play.formation) ? play.formation : ''} aria-label="Formation"
+          onChange={(e) => { const f = e.target.value; commit((p) => ({ ...p, formation: f === 'Blank' ? '' : f, players: formationPlayers(p.side, f) })) }}>
+          {!formations.includes(play.formation) && <option value="">{play.formation || 'Custom'}</option>}
+          {formations.map((f) => <option key={f} value={f}>{f}</option>)}
+        </select>
+      </Field>
+      <Field label="Type">
+        <div className="flex flex-wrap gap-1.5">
+          {TYPES.map((t) => (
+            <button key={t} type="button" aria-pressed={play.type === t} onClick={() => commit((p) => ({ ...p, type: p.type === t ? undefined : t }))}
+              className={`min-h-11 rounded-full border px-3.5 text-sm font-semibold capitalize transition-colors ${play.type === t ? 'border-transparent bg-primary text-on-primary' : 'border-line hover:bg-surface-2'}`}>
+              {t === 'rpo' ? 'RPO' : t}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label="Tags">
+        <div className="flex flex-wrap gap-1.5">
+          {play.tags.map((t) => (
+            <span key={t} className="inline-flex min-h-9 items-center gap-1 rounded-full bg-primary-soft pl-3 text-sm font-semibold text-on-primary-soft">
+              {t}
+              <button type="button" aria-label={`Remove tag ${t}`} className="grid size-9 place-items-center rounded-full"
+                onClick={() => commit((p) => ({ ...p, tags: p.tags.filter((x) => x !== t) }))}><X className="size-3.5" /></button>
+            </span>
+          ))}
+        </div>
+        <input className={`${inputCls} mt-2`} value={tag} placeholder="Add tag, press Enter" onChange={(e) => setTag(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag() } }} onBlur={addTag} />
+      </Field>
+      <Field label="Coaching notes">
+        <textarea className={`${inputCls} min-h-24 py-2.5`} value={play.notes ?? ''} {...typing}
+          onChange={(e) => replace((p) => ({ ...p, notes: e.target.value || undefined }))} placeholder="Keys, reads, adjustments…" />
+      </Field>
+      {ghostOptions.length > 0 && (
+        <Field label={play.side === 'O' ? 'Show a defense' : 'Show an offense'} hint="Ghosted look to draw against. Not saved with the play.">
+          <select className={selectCls} value={ghost} onChange={(e) => setGhost(e.target.value)}>
+            <option value="">None</option>
+            {ghostOptions.map((g) => <option key={g} value={g}>{g}</option>)}
+          </select>
+        </Field>
+      )}
+      <Section title="Players">
+        <div className="flex gap-2">
+          <Button variant="soft" className="flex-1 px-3 text-sm" onClick={() => onAddPlayer('O')}><Plus className="size-4" />Offense</Button>
+          <Button variant="soft" className="flex-1 px-3 text-sm" onClick={() => onAddPlayer('D')}><Plus className="size-4" />Defense</Button>
+        </div>
+      </Section>
+      {onDelete && (
+        <Button variant="ghost" className="w-full text-sm text-secondary-text" onClick={onDelete}><Trash2 className="size-4" />Delete play</Button>
+      )}
+    </div>
+  )
+}
+
+function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
+  play: Play; pl: PlayPlayer; selAction: number | null; setSelAction: (a: number | null) => void
+  commit: (fn: (p: Play) => Play) => void; onRemove: () => void
+}) {
+  const up = (fn: (p: PlayPlayer) => PlayPlayer) => commit((p) => updatePlayer(p, pl.id, fn))
+  const upAction = (i: number, fn: (a: Action) => Action) => up((x) => ({ ...x, actions: x.actions.map((a, j) => (j === i ? fn(a) : a)) }))
+  const role = ballRole(play, pl.id)
+  const isPasser = pl.id === 'QB' || pl.pos === 'QB'
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Position">
+          <input className={inputCls} value={pl.pos} maxLength={4} onChange={(e) => up((x) => ({ ...x, pos: e.target.value.toUpperCase() }))} aria-label="Position label" />
+        </Field>
+        <Field label="Alignment">
+          <div className="flex min-h-11 items-center rounded-xl bg-surface-2 px-3 text-sm font-semibold tabular-nums text-muted">
+            {pl.at.x === 0 ? 'Ball' : `${pl.at.x > 0 ? 'R' : 'L'} ${Math.abs(pl.at.x)}`} · {Math.abs(pl.at.y)} yd {pl.at.y <= 0 ? 'deep' : 'off'}
+          </div>
+        </Field>
+      </div>
+
+      <Section title="Assignment" aside={pl.actions.length > 0 ? (
+        <button type="button" className="min-h-9 rounded-lg px-2 text-xs font-semibold text-secondary-text" onClick={() => up((x) => ({ ...x, actions: [] }))}>Clear all</button>
+      ) : undefined}>
+        {pl.actions.length === 0 && <p className="text-sm text-muted">No assignment yet. Pick a tool on the left and drag from this player.</p>}
+        <ul className="space-y-2">
+          {pl.actions.map((a, i) => (
+            <li key={i}>
+              <div role="button" tabIndex={0} onClick={() => setSelAction(selAction === i ? null : i)} onKeyDown={(e) => { if (e.key === 'Enter') setSelAction(i) }}
+                className={`rounded-xl border p-2.5 transition-colors ${selAction === i ? 'border-primary-ui bg-primary-soft' : 'border-line'}`}>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold">{KIND_LABEL[a.kind]}</span>
+                  {a.kind === 'man' && a.target && <span className="text-sm text-muted">on {play.players.find((p) => p.id === a.target)?.pos ?? a.target}</span>}
+                  <span className="text-xs text-muted">{a.kind !== 'man' && a.kind !== 'zone' ? `${a.path.length} pt${a.path.length === 1 ? '' : 's'}` : ''}</span>
+                  <div className="ml-auto flex items-center gap-1">
+                    {a.kind !== 'zone' && a.kind !== 'man' && a.path.length >= 2 && (
+                      <button type="button" className="min-h-9 rounded-lg border border-line px-2.5 text-xs font-semibold"
+                        onClick={(e) => { e.stopPropagation(); upAction(i, (x) => ({ ...x, style: x.style === 'curve' ? 'sharp' : 'curve' })) }}>
+                        {a.style === 'curve' ? 'Curved' : 'Sharp'}
+                      </button>
+                    )}
+                    <button type="button" aria-label="Delete assignment" className="grid size-9 place-items-center rounded-lg text-secondary-text hover:bg-surface-2"
+                      onClick={(e) => { e.stopPropagation(); up((x) => removeAction(x, i)); setSelAction(null) }}><Trash2 className="size-4" /></button>
+                  </div>
+                </div>
+                {a.kind === 'zone' && (
+                  <input className={`${inputCls} mt-2 min-h-10`} value={a.label ?? ''} aria-label="Zone label" onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => upAction(i, (x) => ({ ...x, label: e.target.value }))} />
+                )}
+                {a.kind !== 'motion' && (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-muted">
+                    <span>Starts</span>
+                    {[undefined, 0.3, 0.6, 1].map((t) => (
+                      <button key={String(t)} type="button" aria-pressed={a.t0 === t}
+                        onClick={(e) => { e.stopPropagation(); upAction(i, (x) => { const n = { ...x }; if (t === undefined) delete n.t0; else n.t0 = t; return n }) }}
+                        className={`min-h-9 rounded-lg px-2 font-semibold ${a.t0 === t ? 'bg-primary text-on-primary' : 'bg-surface-2 text-ink'}`}>
+                        {t === undefined ? 'At snap' : `+${t}s`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Section>
+
+      {pl.team === 'O' && !isPasser && play.side !== 'D' && (
+        <Section title="Ball">
+          <div className="flex flex-wrap gap-1.5">
+            {(['handoff', 'pitch', 'pass'] as const).map((k) => (
+              <button key={k} type="button" aria-pressed={role === k}
+                onClick={() => commit((p) => (role === k ? { ...p, ballPath: p.ballPath?.filter((b) => b.kind === 'snap') } : setBallTo(p, pl.id, k)))}
+                className={`min-h-11 rounded-full border px-3.5 text-sm font-semibold transition-colors ${role === k ? 'border-transparent bg-primary text-on-primary' : 'border-line hover:bg-surface-2'}`}>
+                {k === 'handoff' ? 'Hand off' : k === 'pitch' ? 'Pitch' : 'Throw here'}
+              </button>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      <Field label="Key / read notes">
+        <textarea className={`${inputCls} min-h-20 py-2.5`} value={pl.note ?? ''} placeholder="e.g. Read the 3 technique"
+          onChange={(e) => up((x) => ({ ...x, note: e.target.value || undefined }))} />
+      </Field>
+      <Button variant="ghost" className="w-full text-sm text-secondary-text" onClick={onRemove}><Trash2 className="size-4" />Remove player</Button>
+    </div>
+  )
+}
+
+const KEYS: [string, string][] = [
+  ['V', 'Move players'], ['R / U / B / M', 'Route · Run · Block · Motion'], ['K / Z / N', 'Rush · Zone · Man'], ['C', 'Curved / sharp paths'],
+  ['Enter', 'Finish tap-tap path'], ['Esc', 'Cancel / deselect'], ['⌫', 'Delete assignment'], ['Arrows', 'Nudge ½ yd (⇧ 2 yd)'],
+  ['Space', 'Animate'], ['F', 'Flip play'], ['0', 'Zoom to play / whole field'], ['⌘Z / ⇧⌘Z', 'Undo / redo'], ['⌘S', 'Save now'], ['I', 'Details panel'],
+]
+
+function Shortcuts({ onClose }: { onClose: () => void }) {
+  return (
+    <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={spring}
+      className="absolute right-3 top-3 z-30 w-80 rounded-2xl border border-line bg-surface p-4 shadow-xl" role="dialog" aria-label="Keyboard shortcuts">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="font-display text-lg font-bold uppercase">Shortcuts</h2>
+        <IconBtn label="Close" onClick={onClose}><X className="size-5" /></IconBtn>
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
+        {KEYS.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt><kbd className="rounded-md border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-xs">{k}</kbd></dt>
+            <dd className="text-muted">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </motion.div>
+  )
+}
