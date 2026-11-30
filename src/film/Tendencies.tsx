@@ -109,15 +109,15 @@ export default function Tendencies({ opponent, go }: { opponent: string | null; 
 
 /** A broadcast stat table: team-color header slab, hash-rule under it, rows split by lines. */
 function Sheet({ title, cols, children, testId }: { title: string; cols: ReactNode[]; children: ReactNode; testId: string }) {
-  const grid = { gridTemplateColumns: `minmax(9rem,1.3fr) 4.5rem minmax(10rem,2fr) ${cols.slice(3).map(() => 'minmax(5.5rem,1fr)').join(' ')}` }
+  const grid = { gridTemplateColumns: `minmax(7rem,1.3fr) 3rem minmax(8rem,2fr) ${cols.slice(3).map(() => 'minmax(4rem,1fr)').join(' ')}` }
   return (
     <section className="mt-12" aria-label={title} data-testid={testId}>
       <div className="flex items-end gap-4">
         <h2 className="relative px-5 py-1.5 font-display text-3xl text-on-primary"><span aria-hidden className="absolute inset-0 -skew-x-12 bg-primary" /><span className="relative">{title}</span></h2>
       </div>
       <div className="mt-2 overflow-x-auto">
-        <div className="min-w-[44rem]" role="table" aria-label={title}>
-          <div role="row" className="grid items-end gap-4 px-2 pb-1 text-sm font-semibold text-muted" style={grid}>
+        <div className="min-w-[32rem]" role="table" aria-label={title}>
+          <div role="row" className="grid items-end gap-3 px-2 pb-1 text-sm font-semibold text-muted" style={grid}>
             {cols.map((c, i) => <span role="columnheader" key={i}>{c}</span>)}
           </div>
           <HashRule />
@@ -130,7 +130,7 @@ function Sheet({ title, cols, children, testId }: { title: string; cols: ReactNo
 
 function Row({ cells, total }: { cells: ReactNode[]; total?: boolean }) {
   return (
-    <div role="row" className={`grid min-h-13 items-center gap-4 border-b border-line px-2 py-2 ${total ? 'bg-surface-2' : ''}`} style={{ gridTemplateColumns: 'var(--cols)' }}>
+    <div role="row" className={`grid min-h-13 items-center gap-3 border-b border-line px-2 py-2 ${total ? 'bg-surface-2' : ''}`} style={{ gridTemplateColumns: 'var(--cols)' }}>
       {cells.map((c, i) => <div role="cell" key={i} className="min-w-0">{c}</div>)}
     </div>
   )
