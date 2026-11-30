@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: 'e2e',
-  testIgnore: process.env.CI ? ['**/offline.spec.ts'] : [],
+  testIgnore: process.env.OFFLINE ? [] : ['**/offline.spec.ts'], // run with: npm run build && (npx vite preview &) && OFFLINE=1 npx playwright test e2e/offline.spec.ts
   use: { baseURL: 'http://localhost:5173', trace: 'off', launchOptions: process.env.CI ? {} : { executablePath: '/opt/pw-browsers/chromium' } },
   webServer: { command: 'npx vite --port 5173 --strictPort', port: 5173, reuseExistingServer: true },
   projects: [
