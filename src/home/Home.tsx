@@ -1,0 +1,135 @@
+import { useLiveQuery } from 'dexie-react-hooks'
+import { motion } from 'motion/react'
+import { Link } from 'react-router'
+import { AlertTriangle, ArrowUpRight } from 'lucide-react'
+import { db } from '../data/db'
+import { useApp } from '../app/store'
+import type { Play } from '../playbook/model'
+import { spring } from '../ui/kit'
+
+type Mod = { goal: string; to: string; title: string; body: string; art: 'play' | 'sim' | 'film' | 'depth' | 'roster' }
+const MODS: Mod[] = [
+  { goal: 'Install plays faster', to: '/playbook', title: 'Playbook', body: 'Draw a play once. Get the diagram, wristband card and 3D rep from it.', art: 'play' },
+  { goal: 'Teach players visually', to: '/sim', title: '3D Sim', body: 'Run any play in 3D and watch it through any player’s eyes.', art: 'sim' },
+  { goal: 'Save time on film', to: '/film', title: 'Film room', body: 'Drop in game film. It gets cut into plays and tagged for you to confirm.', art: 'film' },
+  { goal: 'Organize the depth chart', to: '/depth', title: 'Depth chart', body: 'Drag to reorder. Injured starters get flagged.', art: 'depth' },
+  { goal: 'Run the feeder program', to: '/roster', title: 'Roster', body: 'Every level in one program.', art: 'roster' },
+]
+
+function greeting() {
+  const h = new Date().getHours()
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
+}
+
+export default function Home() {
+  const team = useApp((s) => s.team)!
+  const players = useLiveQuery(() => db.players.toArray(), []) ?? []
+  const plays = useLiveQuery(() => db.plays.toArray(), []) ?? []
+  const staff = useLiveQuery(() => db.staff.count(), []) ?? 0
+  const hurt = players.filter((p) => p.status !== 'active')
+  const priority = MODS.filter((m) => team.goals.includes(m.goal))
+  const featured = (priority.length ? priority : MODS.slice(0, 2)).slice(0, 2)
+  const rest = MODS.filter((m) => !featured.includes(m))
+  const last = team.coachName.split(' ').slice(-1)[0]
+  const samplePlay = plays.find((p) => p.side === 'O' && p.type === 'pass') ?? plays[0]
+
+  return (
+    <div className="mx-auto max-w-6xl px-5 py-6 md:px-10 md:py-10">
+      {/* Broadcast score bug */}
+      <header className="flex flex-wrap items-stretch">
+        <div className="relative -ml-3 bg-primary py-5 pr-12 pl-8 text-on-primary [clip-path:polygon(0_0,100%_0,calc(100%-36px)_100%,0_100%)]">
+          <p className="font-semibold">{team.school}{team.mascot ? ` ${team.mascot}` : ''}</p>
+          <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, Coach {last}.</h1>
+        </div>
+      </header>
+      <dl className="mt-3 flex flex-wrap">
+        {[['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]].map(([k, v], i) => (
+          <div key={k} className={`flex items-baseline gap-2 py-2 pr-7 pl-5 ${i % 2 ? 'bg-surface-2' : 'bg-surface'} -skew-x-12 border-y border-line first:border-l last:border-r`}>
+            <dd className="skew-x-12 font-jersey text-3xl">{v}</dd><dt className="skew-x-12 font-semibold text-muted">{k}</dt>
+          </div>
+        ))}
+      </dl>
+
+      {hurt.length > 0 && (
+        <Link to="/depth" className="mt-6 flex items-center gap-3 border-l-4 border-secondary bg-surface py-3 pr-4 pl-4">
+          <AlertTriangle className="shrink-0 text-secondary-text" />
+          <span className="flex-1"><b>{hurt.map((p) => `${p.first} ${p.last}`).slice(0, 3).join(', ')}</b> {hurt.length > 1 ? 'are' : 'is'} not fully available. Check the depth chart.</span>
+        </Link>
+      )}
+
+      <section className="mt-10 grid gap-6 lg:grid-cols-2" aria-label="Your priorities">
+        {featured.map((m) => (
+          <Link key={m.to} to={m.to} className="group block">
+            <motion.article whileTap={{ scale: 0.985 }} transition={spring} className="cut relative border-t-4 border-primary bg-surface">
+              <div className="h-52 overflow-hidden border-b border-line bg-surface-2"><Art kind={m.art} play={samplePlay} /></div>
+              <div className="flex items-start gap-4 p-6">
+                <div className="flex-1">
+                  <h2 className="font-display text-4xl">{m.title}</h2>
+                  <p className="mt-1 max-w-md text-muted">{m.body}</p>
+                </div>
+                <ArrowUpRight className="mt-1 text-primary-text transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+              </div>
+            </motion.article>
+          </Link>
+        ))}
+      </section>
+
+      <section className="mt-8" aria-label="Everything else">
+        <div className="hash-rule" />
+        {rest.map((m) => (
+          <Link key={m.to} to={m.to} className="group flex min-h-16 items-center gap-5 border-b border-line py-4">
+            <h2 className="w-44 shrink-0 font-display text-3xl group-hover:text-primary-text">{m.title}</h2>
+            <p className="flex-1 text-muted">{m.body}</p>
+            <ArrowUpRight className="text-muted group-hover:text-primary-text" />
+          </Link>
+        ))}
+      </section>
+    </div>
+  )
+}
+
+/** Small illustrations drawn from the subject itself, using real team data where possible. */
+function Art({ kind, play }: { kind: Mod['art']; play?: Play }) {
+  if (kind === 'play' && play) return <PlaySketch play={play} />
+  if (kind === 'sim') return (
+    <svg viewBox="0 0 400 200" className="size-full" aria-hidden>
+      {Array.from({ length: 11 }, (_, i) => {
+        const t = i / 10, xL = 40 + t * 90, xR = 360 - t * 90, y = 190 - t * 160
+        return <line key={i} x1={xL} x2={xR} y1={y} y2={y} stroke="var(--border)" strokeWidth={i % 5 ? 1 : 2.5} />
+      })}
+      <path d="M40 190 L130 30 M360 190 L270 30" stroke="var(--border)" strokeWidth="2.5" fill="none" />
+      <path d="M160 140 Q190 80 250 70" stroke="var(--primary-text)" strokeWidth="3" fill="none" strokeDasharray="6 5" />
+      {[[160, 140], [200, 120], [230, 128], [250, 70]].map(([x, y], i) => <g key={i}><ellipse cx={x} cy={y + 9} rx="9" ry="3" fill="rgb(0 0 0/.15)" /><rect x={x - 5} y={y - 14} width="10" height="22" fill={i === 3 ? 'var(--secondary)' : 'var(--primary)'} /><circle cx={x} cy={y - 18} r="6" fill={i === 3 ? 'var(--secondary)' : 'var(--primary)'} /></g>)}
+    </svg>
+  )
+  if (kind === 'film') return (
+    <svg viewBox="0 0 400 200" className="size-full" aria-hidden>
+      {[0, 1, 2, 3].map((i) => (
+        <g key={i} transform={`translate(${20 + i * 95} 40)`}>
+          <rect width="85" height="120" fill="var(--surface)" stroke="var(--border)" strokeWidth="2" />
+          {[0, 1, 2, 3, 4, 5].map((j) => <rect key={j} x="4" y={6 + j * 19} width="6" height="9" fill="var(--border)" />)}
+          {[0, 1, 2, 3].map((j) => <rect key={j} x={22 + (j % 2) * 26 + i * 3} y={30 + j * 18 - i * 2} width="14" height="12" fill="none" stroke="var(--primary-text)" strokeWidth="2" />)}
+        </g>
+      ))}
+    </svg>
+  )
+  return <div className="size-full" />
+}
+
+function PlaySketch({ play }: { play: Play }) {
+  const sx = (x: number) => 200 + x * 8.5, sy = (y: number) => 125 - y * 8.5
+  return (
+    <svg viewBox="0 0 400 200" className="size-full" aria-label={`Diagram of ${play.name}`}>
+      <line x1="0" x2="400" y1={sy(0) + 4} y2={sy(0) + 4} stroke="var(--border)" strokeWidth="2" strokeDasharray="8 6" />
+      {play.players.map((p) => p.actions.map((a, i) => {
+        const pts = [p.at, ...a.path].map((v) => `${sx(v.x)},${sy(v.y)}`).join(' ')
+        return <polyline key={p.id + i} points={pts} fill="none" stroke={a.kind === 'block' ? 'var(--muted)' : 'var(--primary-text)'} strokeWidth="2.5" strokeLinejoin="round" markerEnd={a.kind === 'block' ? undefined : 'url(#arrow)'} />
+      }))}
+      <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--primary-text)" /></marker></defs>
+      {play.players.map((p) => p.pos === 'C'
+        ? <rect key={p.id} x={sx(p.at.x) - 6} y={sy(p.at.y) - 6} width="12" height="12" fill="var(--surface)" stroke="var(--text)" strokeWidth="2.5" />
+        : <circle key={p.id} cx={sx(p.at.x)} cy={sy(p.at.y)} r="6.5" fill="var(--surface)" stroke="var(--text)" strokeWidth="2.5" />)}
+      <text x="16" y="186" fontFamily="Archivo Variable" fontWeight="700" fontSize="15" fill="var(--muted)">{play.name}</text>
+    </svg>
+  )
+}
