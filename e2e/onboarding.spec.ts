@@ -47,3 +47,16 @@ test('coach onboards and lands on a fully set-up, team-colored program', async (
   await expect(page.getByText(/Marcus Hill is injured/)).toBeVisible()
   await shot('09-depth-warning')
 })
+
+test('playbook opens from the app with the onboarding starter plays', async ({ page }, info) => {
+  await page.goto('/welcome')
+  await page.getByPlaceholder('Coach Miller').fill('Dan Kowalski')
+  await page.getByTestId('next').click()
+  await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
+  for (let i = 0; i < 5; i++) await page.getByTestId('next').click()
+  await page.getByTestId('enter').click({ timeout: 15000 })
+  await page.getByRole('link', { name: 'Playbook' }).first().click()
+  await expect(page.getByText(/Gun Trips Rt Inside Zone/).first()).toBeVisible()
+  await page.waitForTimeout(800)
+  await page.screenshot({ path: `docs/screenshots/${info.project.name}-10-playbook.png` })
+})

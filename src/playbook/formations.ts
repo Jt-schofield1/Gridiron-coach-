@@ -11,9 +11,9 @@ const OL = (): PlayPlayer[] => [
 ]
 
 export const OFFENSE_FORMATIONS: Record<string, () => PlayPlayer[]> = {
-  'Gun Trips Rt': () => [...OL(), p('QB', 'QB', 'O', 0, -5), p('RB', 'RB', 'O', -1.5, -5),
+  'Gun Trips Rt': () => [...OL(), p('QB', 'QB', 'O', 0, -5), p('RB', 'RB', 'O', -2, -5),
     p('X', 'X', 'O', -20, -1), p('Z', 'Z', 'O', 20, -1), p('H', 'H', 'O', 14, -1.5), p('Y', 'Y', 'O', 7.5, -1.2)],
-  'Gun Doubles': () => [...OL(), p('QB', 'QB', 'O', 0, -5), p('RB', 'RB', 'O', 1.5, -5),
+  'Gun Doubles': () => [...OL(), p('QB', 'QB', 'O', 0, -5), p('RB', 'RB', 'O', 2, -5),
     p('X', 'X', 'O', -20, -1), p('H', 'H', 'O', -12, -1.5), p('Y', 'Y', 'O', 12, -1.5), p('Z', 'Z', 'O', 20, -1)],
   'I Right': () => [...OL(), p('QB', 'QB', 'O', 0, -1.2), p('FB', 'FB', 'O', 0, -4.5), p('RB', 'RB', 'O', 0, -7),
     p('Y', 'Y', 'O', 6.6, -0.7), p('X', 'X', 'O', -18, -1), p('Z', 'Z', 'O', 16, -1.5)],
@@ -22,7 +22,7 @@ export const OFFENSE_FORMATIONS: Record<string, () => PlayPlayer[]> = {
   'Wing T Rt': () => [...OL(), p('QB', 'QB', 'O', 0, -1.2), p('FB', 'FB', 'O', 0, -4.5), p('HB', 'HB', 'O', -4.4, -4.5),
     p('Y', 'Y', 'O', 6.6, -0.7), p('WB', 'WB', 'O', 7.8, -1.6), p('SE', 'SE', 'O', -16, -1)],
   'Double Wing': () => [...OL(), p('QB', 'QB', 'O', 0, -1.2), p('FB', 'FB', 'O', 0, -4),
-    p('LTE', 'TE', 'O', -6.6, -0.7), p('RTE', 'TE', 'O', 6.6, -0.7), p('LW', 'WB', 'O', -7.6, -1.6), p('RW', 'WB', 'O', 7.6, -1.6)],
+    p('LTE', 'TE', 'O', -6.6, -0.7), p('RTE', 'TE', 'O', 6.6, -0.7), p('LW', 'WB', 'O', -8, -1.8), p('RW', 'WB', 'O', 8, -1.8)],
   'Empty Trey': () => [...OL(), p('QB', 'QB', 'O', 0, -5),
     p('X', 'X', 'O', -20, -1), p('H', 'H', 'O', -12, -1.5), p('Z', 'Z', 'O', 20, -1), p('S', 'S', 'O', 14, -1.5), p('Y', 'Y', 'O', 7.5, -1.2)],
 }
