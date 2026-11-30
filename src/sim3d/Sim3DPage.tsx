@@ -195,6 +195,18 @@ function Timeline({ sim, t, onScrub }: { sim: SimResult; t: number; onScrub: (t:
   )
 }
 
+/**
+ * While paused the canvas renders on demand, so an idle sim doesn't drain an iPad battery.
+ * Any UI change (camera preset, scrub, selection) keeps it drawing ~2 s so camera moves settle.
+ */
+function KeepAwake({ token }: { token: number }) {
+  const invalidate = useThree((s) => s.invalidate)
+  const left = useRef(0)
+  useEffect(() => { left.current = 120; invalidate() }, [token, invalidate])
+  useFrame(() => { if (left.current-- > 0) invalidate() })
+  return null
+}
+
 function IconPlay({ playing }: { playing: boolean }) {
   return playing
     ? <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden><rect x="3" y="2" width="4" height="14" fill="currentColor" /><rect x="11" y="2" width="4" height="14" fill="currentColor" /></svg>
@@ -216,6 +228,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const [preset, setPreset] = useState<CameraPreset>(initialCamera)
   const [selected, setSelected] = useState(-1)
   const [playing, setPlaying] = useState(autoPlay)
+  const renders = useRef(0)
   const [speed, setSpeed] = useState<SpeedId>('1')
   const [uiT, setUiT] = useState(sim.tStart)
   const [allRoutes, setAllRoutes] = useState(false)
@@ -317,6 +330,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   return (
     <div className="relative h-full min-h-[560px] w-full touch-none select-none overflow-hidden bg-ink">
       <Canvas
+        frameloop={playing ? 'always' : 'demand'}
         shadows={{ type: THREE.PCFSoftShadowMap }}
         dpr={dpr}
         gl={{ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }}
@@ -324,6 +338,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
         onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05 }}
         onPointerMissed={() => { if (!quiz) setSelected(-1) }}
       >
+        <KeepAwake token={++renders.current} />
         <PerformanceMonitor onDecline={() => setDpr([1, 1.25])} onIncline={() => setDpr([1, 2])} />
         <fog attach="fog" args={['#1a1d2a', 140, 520]} />
         <SceneCtx.Provider value={shared}>
