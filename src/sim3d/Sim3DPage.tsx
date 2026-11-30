@@ -197,13 +197,14 @@ function Timeline({ sim, t, onScrub }: { sim: SimResult; t: number; onScrub: (t:
 
 /**
  * While paused the canvas renders on demand, so an idle sim doesn't drain an iPad battery.
- * Any UI change (camera preset, scrub, selection) keeps it drawing ~2 s so camera moves settle.
+ * Any UI change (camera preset, scrub, selection) keeps it drawing for 1.5 s so camera moves settle.
  */
 function KeepAwake({ token }: { token: number }) {
   const invalidate = useThree((s) => s.invalidate)
-  const left = useRef(0)
-  useEffect(() => { left.current = 120; invalidate() }, [token, invalidate])
-  useFrame(() => { if (left.current-- > 0) invalidate() })
+  // A time budget, not a frame count: on a slow GPU 120 frames could mean minutes of busy main thread.
+  const until = useRef(0)
+  useEffect(() => { until.current = performance.now() + 1500; invalidate() }, [token, invalidate])
+  useFrame(() => { if (performance.now() < until.current) invalidate() })
   return null
 }
 
