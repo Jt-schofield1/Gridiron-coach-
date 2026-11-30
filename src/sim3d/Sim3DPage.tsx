@@ -375,7 +375,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
             )}
             <ScoreBug play={homeTeam === 'O' ? sim.offense : sim.defense} opp={opp} t={uiT} result={done ? resultText : null} />
           </div>
-          <div className="pointer-events-auto bg-surface/95 px-2 pt-1 shadow-lg">
+          {/* One row that scrolls sideways instead of wrapping a chip down over the field (iPad portrait). */}
+          <div className="pointer-events-auto max-w-full overflow-x-auto overscroll-x-contain bg-surface/95 px-2 pt-1 shadow-lg [scrollbar-width:thin] [&>[role=radiogroup]]:flex-nowrap [&_[role=radio]]:shrink-0 [&_[role=radio]]:whitespace-nowrap">
             <Segmented label="Camera" value={preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
           </div>
         </div>

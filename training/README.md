@@ -44,7 +44,7 @@ createRfDetr({
 })
 ```
 
-Then open `film-lab.html?detector=rfdetr&model=/models/rfdetr-nano-football.onnx` to check it.
+Then open `lab/film-lab.html?detector=rfdetr&model=/models/rfdetr-nano-football.onnx` to check it.
 
 ## Size and speed
 
