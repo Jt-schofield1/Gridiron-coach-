@@ -10,8 +10,15 @@ const NAV = [
   { to: '/sim', label: '3D Sim', icon: Box },
   { to: '/film', label: 'Film', icon: Film },
   { to: '/roster', label: 'Roster', icon: Users },
-  { to: '/depth', label: 'Depth', icon: ClipboardList },
+  { to: '/depth', label: 'Depth chart', icon: ClipboardList },
 ]
+
+/** Sleeve stripes in the team's colors: the sidebar's left edge. */
+const Stripes = () => (
+  <div aria-hidden className="absolute inset-y-0 left-0 flex w-3">
+    <span className="w-1.5 bg-primary" /><span className="w-0.5 bg-surface" /><span className="w-1 bg-secondary" />
+  </div>
+)
 
 export default function Shell() {
   const team = useApp((s) => s.team)!
@@ -19,26 +26,30 @@ export default function Shell() {
   const active = (to: string) => (to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(to))
   return (
     <div className="flex h-full">
-      <nav className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface p-3 md:flex" aria-label="Main">
-        <div className="mb-4 flex items-center gap-3 rounded-2xl bg-primary p-3 text-on-primary">
-          <div className="grid size-10 place-items-center rounded-xl bg-secondary font-display text-xl font-bold text-on-secondary">{(team.mascot || team.school)[0]}</div>
-          <div className="min-w-0"><div className="truncate font-display text-lg leading-tight font-bold">{team.school}</div><div className="truncate text-xs opacity-90">{team.mascot} Football</div></div>
+      <nav className="relative hidden w-64 shrink-0 flex-col border-r border-line bg-surface py-6 pr-4 pl-7 md:flex" aria-label="Main">
+        <Stripes />
+        <div className="mb-8">
+          <div className="font-display text-3xl leading-[.9] text-balance">{team.school}</div>
+          <div className="mt-1 font-semibold text-primary-text">{team.mascot || 'Football'}</div>
         </div>
-        {NAV.map(({ to, label, icon: Icon }) => (
-          <NavLink key={to} to={to} className="relative flex min-h-11 items-center gap-3 rounded-xl px-3 font-semibold">
-            {active(to) && <motion.span layoutId="nav-pill" transition={spring} className="absolute inset-0 rounded-xl bg-primary-soft" />}
-            <Icon size={20} className={`relative ${active(to) ? 'text-on-primary-soft' : 'text-muted'}`} />
-            <span className={`relative ${active(to) ? 'text-on-primary-soft' : ''}`}>{label}</span>
-          </NavLink>
-        ))}
+        <div className="grid gap-1">
+          {NAV.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} className={`relative flex min-h-11 items-center gap-3 px-3 font-semibold transition-colors ${active(to) ? 'text-on-primary' : 'text-ink hover:text-primary-text'}`}>
+              {active(to) && <motion.span layoutId="nav-slab" transition={spring} className="absolute inset-0 -skew-x-12 bg-primary" />}
+              <Icon size={19} className="relative" strokeWidth={2.2} />
+              <span className="relative">{label}</span>
+            </NavLink>
+          ))}
+        </div>
+        <div className="mt-auto text-sm text-muted">Coach {team.coachName.split(' ').slice(-1)[0]}</div>
       </nav>
       <main className="min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
-      <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t border-line bg-surface/95 px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] backdrop-blur md:hidden" aria-label="Main">
+      <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-primary bg-surface px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] md:hidden" aria-label="Main">
         {NAV.map(({ to, label, icon: Icon }) => (
-          <NavLink key={to} to={to} className="relative flex min-h-12 min-w-12 flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-xs font-semibold">
-            {active(to) && <motion.span layoutId="tab-pill" transition={spring} className="absolute inset-0 rounded-xl bg-primary-soft" />}
-            <Icon size={20} className={`relative ${active(to) ? 'text-on-primary-soft' : 'text-muted'}`} />
-            <span className={`relative ${active(to) ? 'text-on-primary-soft' : 'text-muted'}`}>{label}</span>
+          <NavLink key={to} to={to} className={`relative flex min-h-12 min-w-12 flex-col items-center justify-center gap-0.5 px-2 text-xs font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'}`}>
+            {active(to) && <motion.span layoutId="tab-slab" transition={spring} className="absolute inset-0 -skew-x-12 bg-primary" />}
+            <Icon size={20} className="relative" />
+            <span className="relative">{label.split(' ')[0]}</span>
           </NavLink>
         ))}
       </nav>

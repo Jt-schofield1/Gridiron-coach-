@@ -18,8 +18,10 @@
   --color-secondary-text: var(--secondary-text);
   --color-tertiary: var(--tertiary);
   --color-on-tertiary: var(--on-tertiary);
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: "Barlow Condensed", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-jersey: "Graduate", "Archivo Variable", serif;
+  --radius-sm: 2px; --radius-md: 3px; --radius-lg: 3px; --radius-xl: 3px; --radius-2xl: 4px; --radius-3xl: 4px;
 }
 
 :root {
@@ -34,5 +36,15 @@
 html, body, #root { height: 100%; }
 body { background: var(--bg); color: var(--text); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 3px solid var(--primary-ui); outline-offset: 2px; border-radius: 6px; }
-.font-display { font-family: var(--font-display); letter-spacing: .01em; }
+.font-display { font-family: var(--font-display); font-stretch: 62%; font-weight: 800; letter-spacing: -.01em; line-height: .92; }
+.font-jersey { font-family: var(--font-sans); font-stretch: 75%; font-weight: 900; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.font-collegiate { font-family: "Graduate", serif; }
+
+/* Numeral-patch notch on the top-right corner. Only for the primary surface on a screen. */
+.cut { clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 0 100%); }
+.cut-sm { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%); }
+/* Yard-hash divider: short ticks like field hash marks. */
+.hash-rule { height: 8px; background: repeating-linear-gradient(90deg, var(--border) 0 2px, transparent 2px 14px); }
+/* Field paint: faint yard lines, for hero slabs. */
+.field-paint { background-image: repeating-linear-gradient(90deg, color-mix(in oklab, currentColor 12%, transparent) 0 2px, transparent 2px 64px); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
