@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Check, ChevronLeft, Plus, Trash2, Upload, Wand2 } from 'lucide-react'
 import { db, uid } from '../data/db'
@@ -329,7 +329,10 @@ function StepRoster({ d, up, count, preview }: StepProps & { count: number; prev
 function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: number; players: number; plays: number; depth: number }>; onDone: () => void }) {
   const [res, setRes] = useState<Awaited<ReturnType<typeof run>> | null>(null)
   const [shown, setShown] = useState(0)
-  useEffect(() => { run().then(setRes) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // Build exactly once. React StrictMode runs effects twice in dev; a second run would wipe and
+  // re-create every record with new ids after the coach has already entered the app.
+  const once = useRef<ReturnType<typeof run> | null>(null)
+  useEffect(() => { once.current ??= run(); once.current.then(setRes) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const items = res ? [
     `Painted the app in ${d.school}${d.mascot ? ' ' + d.mascot : ''} colors`,
     `Added ${res.staff} coach${res.staff === 1 ? '' : 'es'} with their permissions`,
