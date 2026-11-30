@@ -43,7 +43,7 @@ export default function Shell() {
         </div>
         <div className="mt-auto text-sm text-muted">Coach {team.coachName.split(' ').slice(-1)[0]}</div>
       </nav>
-      <main className="min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
+      <main className="h-full min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-primary bg-surface px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] md:hidden" aria-label="Main">
         {NAV.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} className={`relative flex min-h-12 min-w-12 flex-col items-center justify-center gap-0.5 px-2 text-xs font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'}`}>

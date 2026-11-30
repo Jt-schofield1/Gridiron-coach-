@@ -1,0 +1,43 @@
+import { lazy, Suspense } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { useNavigate, useSearchParams } from 'react-router'
+import { db } from '../data/db'
+import { useApp } from '../app/store'
+import { Segmented } from '../ui/kit'
+
+const Sim3DPage = lazy(() => import('./Sim3DPage'))
+
+/** /sim?play=<id>&vs=<id>: runs a saved play in 3D against a saved (or default) look. */
+export default function SimRoute() {
+  const [q, setQ] = useSearchParams()
+  const nav = useNavigate()
+  const team = useApp((s) => s.team)
+  const plays = useLiveQuery(() => db.plays.toArray(), [])
+  if (!plays) return null
+  const offense = plays.filter((p) => p.side === 'O')
+  const defense = plays.filter((p) => p.side === 'D')
+  const play = plays.find((p) => p.id === q.get('play')) ?? offense[0] ?? plays[0]
+  if (!play) return (
+    <div className="mx-auto max-w-xl p-10">
+      <h1 className="font-display text-5xl">No plays yet</h1>
+      <p className="mt-2 text-muted">Draw a play in the Playbook, then run it here in 3D.</p>
+    </div>
+  )
+  const pool = play.side === 'D' ? offense : defense
+  const opposing = pool.find((p) => p.id === q.get('vs')) ?? pool[0]
+  return (
+    <div className="flex h-full flex-col">
+      {offense.length + defense.length > 1 && (
+        <div className="overflow-x-auto bg-surface px-4 py-2">
+          <Segmented label="Play to run" value={play.id} onChange={(id) => setQ({ play: id })}
+            options={plays.filter((p) => p.side !== 'ST').slice(0, 12).map((p) => ({ id: p.id, label: p.name }))} />
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1">
+        <Suspense fallback={<p className="p-10 font-display text-3xl text-muted">Building the stadium…</p>}>
+          <Sim3DPage key={play.id + (opposing?.id ?? '')} play={play} opposing={opposing} teamName={team?.mascot || team?.school} onClose={() => nav(-1)} />
+        </Suspense>
+      </div>
+    </div>
+  )
+}
