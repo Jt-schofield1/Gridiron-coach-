@@ -16,7 +16,7 @@ import { Button, Chip, Jersey, Panel, Segmented, Slab } from '../ui/kit'
 import { describeAssignment, quizScore, quizTarget } from './assign'
 import { Athletes } from './athletes'
 import { Ball } from './ball'
-import { CAMERA_PRESETS, CameraRig, type CameraPreset } from './camera'
+import { CAMERA_PRESETS, CameraRig, type CameraPreset, type CustomCam } from './camera'
 import { SceneCtx, type Playback, type RigOut, type RootOverride, type SceneShared } from './context'
 import { hex, readTeamColors, type TeamColors } from './kit'
 import { TacklePhysics } from './physics'
@@ -29,6 +29,8 @@ export interface Sim3DApi {
   play(): void
   pause(): void
   setPreset(p: CameraPreset): void
+  /** fixed camera in sim yards (x, y downfield, height); switches to the 'custom' preset */
+  setCamera(c: CustomCam): void
   select(i: number): void
   findPlayer(key: string): number
   sim: SimResult
@@ -236,6 +238,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const [quiz, setQuiz] = useState<Quiz | null>(null)
   const [dpr, setDpr] = useState<[number, number]>([1, 2])
   const fpsRef = useRef(0)
+  const customCam = useRef<CustomCam | null>(null)
+  const [, setCamTick] = useState(0)
   const [fpsShown, setFpsShown] = useState(0)
 
   const pb = useRef<Playback>({ t: sim.tStart, playing: autoPlay, speed: 1, jumped: true }).current
@@ -284,6 +288,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
       play: () => setPlaying(true),
       pause: () => setPlaying(false),
       setPreset,
+      setCamera: (c) => { customCam.current = c; setPreset('custom'); setCamTick((k) => k + 1) },
       select: setSelected,
       findPlayer: (key) => sim.players.findIndex((p) => p.key === key),
       sim,
@@ -361,7 +366,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           <Routes sim={sim} players={routePlayers} emphasis={selected} />
           {quiz?.phase === 'ask' && <QuizGround onPoint={(v) => setQuiz((q) => (q && q.phase === 'ask' ? { ...q, guess: v } : q))} />}
           {quiz && quiz.phase !== 'armed' && <QuizMarkers guess={quiz.guess} answer={quiz.phase === 'reveal' ? quiz.answer : null} color={hex(colors.raw1)} />}
-          <CameraRig preset={preset} subject={subject} />
+          <CameraRig preset={preset} subject={subject} custom={customCam} />
           <ExposeState apiRef={apiRef} />
         </SceneCtx.Provider>
       </Canvas>
@@ -376,7 +381,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
             <ScoreBug play={homeTeam === 'O' ? sim.offense : sim.defense} opp={opp} t={uiT} result={done ? resultText : null} />
           </div>
           <div className="pointer-events-auto bg-surface/95 px-2 pt-1 shadow-lg">
-            <Segmented label="Camera" value={preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
+            <Segmented label="Camera" value={preset === 'custom' ? 'free' : preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
           </div>
         </div>
 

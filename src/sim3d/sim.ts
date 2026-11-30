@@ -24,7 +24,7 @@ export const GRAVITY = 10.73
 export const STRIDE = 6
 /** floats per ball frame: x, y, z, holder index (-1 none), spin */
 export const BALL_STRIDE = 5
-export const FLAG = { engaged: 1, down: 2, carrier: 4, backpedal: 8, stance: 16, inMotion: 32 } as const
+export const FLAG = { engaged: 1, down: 2, carrier: 4, backpedal: 8, stance: 16, inMotion: 32, passSet: 64, pull: 128 } as const
 export const OL_IDS = ['LT', 'LG', 'C', 'RG', 'RT']
 
 export type SimEventKind = 'motion' | 'snap' | 'handoff' | 'pitch' | 'pass' | 'catch' | 'incomplete' | 'engage' | 'shed' | 'tackle' | 'touchdown' | 'out' | 'end'

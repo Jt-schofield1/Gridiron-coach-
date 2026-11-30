@@ -5,7 +5,10 @@ import * as THREE from 'three'
 import { sampleBall } from './sim'
 import { useScene } from './context'
 
-export type CameraPreset = 'sideline' | 'endzone' | 'all22' | 'broadcast' | 'eyes' | 'free'
+export type CameraPreset = 'sideline' | 'endzone' | 'all22' | 'broadcast' | 'eyes' | 'free' | 'custom'
+
+/** A fixed camera (sim yards: x lateral, y downfield, h up), for docs / tests. */
+export interface CustomCam { pos: [number, number, number]; look: [number, number, number]; fov?: number }
 
 export const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
   { id: 'broadcast', label: 'Broadcast' },
@@ -20,7 +23,7 @@ export const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
  * Drives the camera for each preset. Positions ease toward their targets (frame-rate independent);
  * with prefers-reduced-motion, preset changes cut instead of flying, and follow cams don't bob.
  */
-export function CameraRig({ preset, subject }: { preset: CameraPreset; subject: number }) {
+export function CameraRig({ preset, subject, custom }: { preset: CameraPreset; subject: number; custom?: React.RefObject<CustomCam | null> }) {
   const { sim, pb, rig, reducedMotion } = useScene()
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera
   const st = useMemo(() => ({ pos: new THREE.Vector3(), look: new THREE.Vector3(), focus: new THREE.Vector3(), init: false, ball: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, tp: new THREE.Vector3(), tl: new THREE.Vector3(), fwd: new THREE.Vector3(), gaze: new THREE.Vector3() }), [])
@@ -41,7 +44,7 @@ export function CameraRig({ preset, subject }: { preset: CameraPreset; subject: 
     // focus follows the ball, but never wanders further than the field
     const fx = THREE.MathUtils.clamp(b.x, -22, 22)
     const fz = -b.y
-    const cut = !st.init || (reducedMotion && (lastPreset.current !== preset || lastSubject.current !== subject))
+    const cut = !st.init || preset === 'custom' || (reducedMotion && (lastPreset.current !== preset || lastSubject.current !== subject))
     const kf = cut ? 1 : 1 - Math.exp(-delta * 3)
     st.focus.x += (fx - st.focus.x) * kf
     st.focus.z += (fz - st.focus.z) * kf
@@ -91,6 +94,11 @@ export function CameraRig({ preset, subject }: { preset: CameraPreset; subject: 
         if (reducedMotion) tp.y = 1.9
         tl.copy(tp).addScaledVector(st.fwd, 10)
         fov = 78
+        break
+      }
+      case 'custom': {
+        const c = custom?.current
+        if (c) { tp.set(c.pos[0], c.pos[2], -c.pos[1]); tl.set(c.look[0], c.look[2], -c.look[1]); fov = c.fov ?? 30 }
         break
       }
       case 'free':
