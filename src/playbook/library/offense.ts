@@ -1,0 +1,590 @@
+/**
+ * Offensive play library: run and pass concepts generated onto library formations.
+ *
+ * Plays are ordinary model.ts Plays. Linemen carry a blocking rule (`block`, `dir`, `partner`,
+ * `climb`, `finish`) and a footwork / landmark path; the 3D sim resolves the actual defender to
+ * block from the rule at the snap, so the same play works against any front.
+ */
+import type { Action, BlockKind, Play, PlayPlayer, Vec } from '../model'
+import { analyzeFormation, gapX, type FormationInfo } from './analyze'
+import { LIB_FORMATIONS, formationById } from './formations'
+
+type Dir = 'L' | 'R'
+type LibPlay = Omit<Play, 'id' | 'createdAt' | 'updatedAt'>
+
+const v = (x: number, y: number): Vec => ({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 })
+const OLS = ['LT', 'LG', 'C', 'RG', 'RT']
+
+export interface Ctx {
+  pl: PlayPlayer[]
+  f: FormationInfo
+  ps: 1 | -1
+  dir: Dir
+  under: boolean
+  get: (id: string) => PlayPlayer | undefined
+  /** playside / backside linemen */
+  PT: PlayPlayer; PG: PlayPlayer; C: PlayPlayer; BG: PlayPlayer; BT: PlayPlayer
+  QB: PlayPlayer
+  /** attached tight ends (play side, back side) */
+  teP?: PlayPlayer
+  teB?: PlayPlayer
+  /** deepest back (tailback), and the up back / offset back if any */
+  tail?: PlayPlayer
+  up?: PlayPlayer
+  /** receivers not attached and not in the backfield */
+  wide: PlayPlayer[]
+}
+
+export function ctxFor(players: PlayPlayer[], dir: Dir): Ctx {
+  const pl = structuredClone(players)
+  const f = analyzeFormation(pl)
+  const ps = dir === 'R' ? 1 : -1
+  const get = (id: string) => pl.find((q) => q.id === id)
+  const side = (id: 'T' | 'G', s: number) => get(s > 0 ? `R${id}` : `L${id}`)!
+  const byId = (r?: { id: string }) => (r ? get(r.id) : undefined)
+  const backs = f.backs.map((b) => get(b.id)!).sort((a, b) => a.at.y - b.at.y)
+  const tail = backs[0]
+  const up = backs.length > 1 ? backs[backs.length - 1] : undefined
+  const teIds = new Set([f.te[1]?.id, f.te[-1]?.id].filter(Boolean))
+  const wide = pl.filter((q) => !OLS.includes(q.id) && q.id !== 'QB' && !backs.includes(q) && !teIds.has(q.id))
+  return {
+    pl, f, ps, dir, under: get('QB')!.at.y > -2.5, get,
+    PT: side('T', ps), PG: side('G', ps), C: get('C')!, BG: side('G', -ps), BT: side('T', -ps), QB: get('QB')!,
+    teP: byId(f.te[ps]), teB: byId(f.te[-ps]), tail, up, wide,
+  }
+}
+
+// ---------------------------------------------------------------- blocking helpers
+
+function blk(q: PlayPlayer, block: BlockKind, path: Vec[], extra: Partial<Action> = {}) {
+  q.actions = [{ kind: 'block', block, path, ...extra }]
+}
+const footwork = (c: Ctx, q: PlayPlayer, kind: BlockKind): Vec[] => {
+  const { x, y } = q.at
+  switch (kind) {
+    case 'zone': return [v(x + c.ps * 1.0, y + 1.0)]
+    case 'reach': return [v(x + c.ps * 1.4, y + 0.7)]
+    case 'down': return [v(x - c.ps * 1.0, y + 1.0)]
+    case 'cut': return [v(x - c.ps * 0.3, y + 0.6)]
+    case 'pass': return [v(x + Math.sign(x || 0.001) * (Math.abs(x) > 3.5 ? 1.0 : 0.3), y - (Math.abs(x) > 3.5 ? 2.0 : 1.4))]
+    default: return [v(x, y + 1.4)]
+  }
+}
+const line = (c: Ctx, q: PlayPlayer | undefined, kind: BlockKind, extra: Partial<Action> = {}) => {
+  if (q) blk(q, kind, footwork(c, q, kind), { dir: c.dir, ...extra })
+}
+/** Pull path: open-hip step, flat across behind the line, then turn up at the landmark x. */
+function pullPath(c: Ctx, q: PlayPlayer, landmarkX: number, finish: 'kick' | 'wrap' | 'lead'): Vec[] {
+  const { x, y } = q.at
+  const deep = y - 1.1
+  const pts = [v(x + c.ps * 0.7, deep), v(landmarkX - c.ps * 1.2, deep - 0.1)]
+  if (finish === 'kick') pts.push(v(landmarkX, y + 0.2))
+  else pts.push(v(landmarkX, y + 0.4), v(landmarkX + c.ps * 0.2, y + 2.8))
+  return pts
+}
+/** Wide receivers / non-blocking skill players stalk the man over them on runs. */
+function stalk(c: Ctx, skip: PlayPlayer[] = []) {
+  for (const q of c.wide) if (!skip.includes(q) && !q.actions.length) blk(q, 'drive', [v(q.at.x, q.at.y + 3.5)])
+}
+function runPath(start: Vec, aimX: number, ps: number, meshY = -1.2): Vec[] {
+  return [v(start.x + (aimX - start.x) * 0.45, start.y + (meshY - start.y) * 0.55), v(aimX, -1.0), v(aimX + ps * 0.4, 3), v(aimX + ps * 0.9, 12)]
+}
+const handoffT = (from: Vec, to: Vec) => Math.round((0.25 + Math.hypot(to.x - from.x, to.y - from.y) / 6.5) * 100) / 100
+
+function snapOnly(): NonNullable<Play['ballPath']> { return [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }] }
+
+/** Hand the ball to `carrier` on `path`; QB opens to the mesh point. */
+function handoff(c: Ctx, carrier: PlayPlayer, path: Vec[], extra: Partial<Action> = {}, keep?: Vec[]): NonNullable<Play['ballPath']> {
+  carrier.actions = [{ kind: 'run', path, style: 'curve' }]
+  const mesh = path[0]
+  const qb = c.QB.at
+  const qPt = c.under ? v(qb.x + (mesh.x - qb.x) * 0.6, Math.min(qb.y - 0.8, mesh.y + 0.2)) : v(qb.x + Math.sign(mesh.x - qb.x) * 0.4, qb.y - 0.1)
+  c.QB.actions = [{ kind: 'handoff', path: [qPt], target: carrier.id, ...extra }]
+  if (keep) c.QB.actions.push({ kind: 'run', path: keep, style: 'curve' })
+  const t = handoffT(carrier.at, mesh)
+  return [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: carrier.id, t, kind: 'handoff' }]
+}
+
+// ---------------------------------------------------------------- run concepts
+
+type Gen = (c: Ctx) => { ballPath: NonNullable<Play['ballPath']>; notes: string; type?: Play['type'] } | null
+
+const IZ: Gen = (c) => {
+  if (!c.tail) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT, c.teP, c.teB]) line(c, q, 'zone')
+  if (c.up) blk(c.up, 'lead', [v(c.ps * 1.5, -1), v(c.ps * 2.2, 2.5)])
+  stalk(c)
+  const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Inside zone: covered = block him, uncovered = combo to the backer. Aim: playside guard\'s outside hip, read the first down lineman past the center (bang, bend or bounce).' }
+}
+
+const ZONE_READ: Gen = (c) => {
+  if (!c.tail || c.under) return null
+  for (const q of [c.BG, c.C, c.PG, c.PT, c.teP]) line(c, q, 'zone')
+  // the backside tackle blocks down; the end man on the line backside is left unblocked and read
+  if (c.teB) line(c, c.teB, 'zone')
+  line(c, c.BT, 'zone')
+  stalk(c)
+  const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
+  const keep = [v(c.QB.at.x - c.ps * 1.5, c.QB.at.y + 0.6), v(c.QB.at.x - c.ps * 4.5, -0.5), v(c.QB.at.x - c.ps * 6, 8)]
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps), { fake: 'read' }, keep), notes: 'Zone read: line zones playside, the backside end is unblocked. He crashes = QB keeps; he stays = give.' }
+}
+
+const OZ: Gen = (c) => {
+  if (!c.tail) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT, c.teP, c.teB]) line(c, q, 'zone')
+  if (c.up) blk(c.up, 'arc', [v(c.ps * 3.5, -2), v(c.ps * 6.5, 1.5)])
+  stalk(c)
+  const edge = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 1.2
+  const path = [v(c.tail.at.x + (edge - c.tail.at.x) * 0.4, c.tail.at.y + 1.2), v(edge, -1.2), v(edge + c.ps * 0.5, 3), v(edge + c.ps * 2, 12)]
+  return { ballPath: handoff(c, c.tail, path), notes: 'Outside zone: everybody reach-steps playside. Aim: outside leg of the end man; bounce, bang or cut back on the first down lineman to block.' }
+}
+
+function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boolean }): ReturnType<Gen> {
+  const carrier = opts.qb ? c.QB : opts.trap ? (c.up ?? c.tail) : c.tail
+  if (!carrier) return null
+  // play side: down blocks. Back side: pullers.
+  line(c, c.teP, 'down')
+  line(c, c.PT, 'down')
+  line(c, c.PG, 'down')
+  line(c, c.C, 'down')
+  const edgeX = (c.teP?.at.x ?? c.PT.at.x) // end man on the line (offense)
+  const wrapX = c.PT.at.x + c.ps * 0.9
+  const kickX = edgeX + c.ps * 1.2
+  const lead = !opts.qb ? c.up : c.tail
+  if (opts.trap) {
+    // trap: the backside guard kicks out the first down lineman past the center
+    line(c, c.PG, 'drive', { climb: true })
+    line(c, c.PT, 'down', { climb: true })
+    blk(c.BG, 'trap', [v(c.BG.at.x + c.ps * 0.6, c.BG.at.y - 0.8), v(c.PG.at.x - c.ps * 0.2, c.PG.at.y - 0.7), v(c.PG.at.x + c.ps * 0.6, 0.2)], { dir: c.dir })
+    line(c, c.BT, 'cut')
+    if (c.teB) line(c, c.teB, 'cut')
+    const aim = c.PG.at.x - c.ps * 0.3
+    stalk(c)
+    if (lead && lead !== carrier) blk(lead, 'lead', [v(c.ps * 2, -1), v(c.ps * 3.5, 2)])
+    return { ballPath: handoff(c, carrier, [v(carrier.at.x + (aim - carrier.at.x) * 0.5, carrier.at.y + 1.2), v(aim, -0.8), v(aim, 3), v(aim + c.ps * 0.5, 12)]), notes: 'Trap: influence the first lineman past the center, the backside guard traps him; center blocks back, playside guard and tackle climb.' }
+  }
+  if (opts.counter) {
+    blk(c.BG, 'pull', pullPath(c, c.BG, kickX, 'kick'), { finish: 'kick', dir: c.dir })
+    blk(c.BT, 'pull', pullPath(c, c.BT, wrapX, 'wrap'), { finish: 'wrap', dir: c.dir })
+    if (c.teB) line(c, c.teB, 'cut')
+    if (lead && lead !== carrier) blk(lead, 'pass', [v(lead.at.x - c.ps * 1.5, lead.at.y + 0.5)], { dir: c.dir })
+  } else {
+    blk(c.BG, 'pull', pullPath(c, c.BG, wrapX, lead && lead !== carrier ? 'wrap' : 'kick'), { finish: lead && lead !== carrier ? 'wrap' : 'kick', dir: c.dir })
+    line(c, c.BT, 'pass') // hinge
+    if (c.teB) line(c, c.teB, 'cut')
+    if (lead && lead !== carrier) blk(lead, 'kick', [v(lead.at.x + (kickX - lead.at.x) * 0.6, -1.6), v(kickX - c.ps * 0.3, -0.3)], { dir: c.dir })
+  }
+  stalk(c)
+  const s = carrier.at
+  const path = opts.counter
+    ? [v(s.x - c.ps * 0.8, s.y + 0.1), v(s.x + c.ps * 0.6, s.y + 0.9), v(wrapX, -1.0), v(wrapX + c.ps * 0.3, 3), v(wrapX + c.ps * 0.8, 12)]
+    : [v(s.x + c.ps * 0.9, s.y + 0.5), v(wrapX - c.ps * 0.2, -1.4), v(wrapX, 3), v(wrapX + c.ps * 0.6, 12)]
+  if (opts.qb) {
+    c.QB.actions = [{ kind: 'run', path, style: 'curve', t0: 0.25 }]
+    return { ballPath: snapOnly(), notes: 'QB power: down blocks, the back kicks out the end man, backside guard pulls and wraps for the backer. QB follows the puller.' }
+  }
+  return {
+    ballPath: handoff(c, carrier, path),
+    notes: opts.counter
+      ? 'Counter GT: down blocks play side; the backside guard pulls and kicks out the end man, the backside tackle pulls and wraps through for the backer.'
+      : 'Power: down blocks play side, double the 3-technique if you have him; the back kicks out the end man; the backside guard pulls and wraps for the playside backer.',
+  }
+}
+const POWER: Gen = (c) => gapScheme(c, {})
+const COUNTER: Gen = (c) => (c.teB && !c.teP ? null : gapScheme(c, { counter: true }))
+const TRAP: Gen = (c) => gapScheme(c, { trap: true })
+const QB_POWER: Gen = (c) => (c.under || !c.tail ? null : gapScheme(c, { qb: true }))
+
+const DUO: Gen = (c) => {
+  if (!c.tail) return null
+  line(c, c.PG, 'combo', { partner: c.PT.id, climb: true })
+  line(c, c.PT, 'combo', { partner: c.PG.id })
+  line(c, c.C, 'combo', { partner: c.BG.id, climb: true })
+  line(c, c.BG, 'combo', { partner: c.C.id })
+  line(c, c.BT, 'drive')
+  line(c, c.teP, 'drive')
+  line(c, c.teB, 'drive')
+  if (c.up) blk(c.up, 'lead', [v(c.ps * 1.2, -1), v(c.ps * 1.6, 2.5)])
+  stalk(c)
+  const aim = gapX(c.f, 'A', c.ps) + c.ps * 0.6
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Duo: two double teams on the down linemen, the backers are read by the back; climb off the double when the backer commits.' }
+}
+
+const TOSS: Gen = (c) => {
+  if (!c.tail || !c.under) return null
+  line(c, c.teP, 'reach')
+  line(c, c.PT, 'reach')
+  line(c, c.C, 'reach')
+  line(c, c.BT, 'cut')
+  if (c.teB) line(c, c.teB, 'cut')
+  const edge = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 2.5
+  blk(c.PG, 'pull', [v(c.PG.at.x + c.ps * 0.8, c.PG.at.y - 1.0), v(edge, -1.0), v(edge + c.ps * 1.0, 2.5)], { finish: 'lead', dir: c.dir })
+  line(c, c.BG, 'cut')
+  if (c.up) blk(c.up, 'arc', [v(c.up.at.x + c.ps * 3, c.up.at.y + 1.5), v(edge + c.ps * 0.5, 1.5)])
+  stalk(c)
+  c.tail.actions = [{ kind: 'run', path: [v(c.tail.at.x + c.ps * 3, c.tail.at.y + 0.3), v(edge + c.ps * 1.5, -2.5), v(edge + c.ps * 3, 2), v(edge + c.ps * 3.5, 12)], style: 'curve' }]
+  c.QB.actions = [{ kind: 'handoff', path: [v(c.QB.at.x + c.ps * 0.8, c.QB.at.y - 1)], target: c.tail.id }]
+  return { ballPath: [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: c.tail.id, t: 0.45, kind: 'pitch' }], notes: 'Toss: reach play side, playside guard pulls and leads around the edge, fullback arcs to the force player.' }
+}
+
+const BUCK_SWEEP: Gen = (c) => {
+  const carrier = c.get('HB') ?? c.tail
+  if (!carrier || !c.under) return null
+  line(c, c.teP, 'down')
+  line(c, c.PT, 'down')
+  line(c, c.C, 'down')
+  const edgeX = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 1.5
+  blk(c.PG, 'pull', pullPath(c, c.PG, edgeX + c.ps * 0.8, 'kick'), { finish: 'kick', dir: c.dir })
+  blk(c.BG, 'pull', pullPath(c, c.BG, edgeX, 'wrap'), { finish: 'wrap', dir: c.dir })
+  line(c, c.BT, 'cut')
+  const fb = c.get('FB')
+  if (fb && fb !== carrier) blk(fb, 'drive', [v(c.ps * -1.5, -1.0)], { dir: c.dir }) // fills for the pulling guard
+  const wb = c.get('WB')
+  if (wb) blk(wb, 'down', [v(wb.at.x - c.ps * 1.2, 0.5)], { dir: c.dir })
+  stalk(c)
+  const s = carrier.at
+  const path = [v(s.x + c.ps * 2, s.y + 0.4), v(edgeX - c.ps * 1.5, -2.4), v(edgeX + c.ps * 0.5, -0.5), v(edgeX + c.ps * 1.0, 3), v(edgeX + c.ps * 2, 12)]
+  return { ballPath: handoff(c, carrier, path), notes: 'Buck sweep: both guards pull: playside guard kicks out the end man, backside guard wraps for the backer; wingback and tight end block down.' }
+}
+
+const JET: Gen = (c) => {
+  // a receiver from the back side (or a slot) comes in jet motion and takes the ball at the snap
+  const cands = c.wide.filter((q) => Math.sign(q.at.x) === -c.ps).sort((a, b) => Math.abs(a.at.x) - Math.abs(b.at.x))
+  const jet = cands[0]
+  if (!jet || !c.tail) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT, c.teP, c.teB]) line(c, q, 'reach')
+  const mx = c.QB.at.x - c.ps * 0.5
+  const t = Math.abs(jet.at.x - mx) / 7.5
+  jet.actions = [
+    { kind: 'motion', path: [v(mx - c.ps * 1.5, c.QB.at.y + (c.under ? -0.3 : 1.2))], t0: -Math.round(t * 100) / 100, speed: 7.5 },
+    { kind: 'run', path: [v(c.ps * 5, c.QB.at.y + 1.5), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 4, -0.5), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 6, 12)], style: 'curve' },
+  ]
+  blk(c.tail, 'arc', [v(c.tail.at.x + c.ps * 2.5, c.tail.at.y + 1), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 2.5, 1.5)])
+  c.QB.actions = [{ kind: 'handoff', path: [v(c.QB.at.x - c.ps * 0.2, c.QB.at.y - 0.2)], target: jet.id }]
+  stalk(c, [jet])
+  return { ballPath: [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: jet.id, t: 0.2, kind: 'handoff' }], notes: 'Jet sweep: full-speed motion, ball at the snap; the line reach-blocks and the back arcs to the force player.' }
+}
+
+const SPEED_OPTION: Gen = (c) => {
+  if (!c.tail || c.under) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT]) line(c, q, 'reach')
+  if (c.teP) blk(c.teP, 'arc', [v(c.teP.at.x + c.ps * 2, 1), v(c.teP.at.x + c.ps * 4, 4)])
+  stalk(c)
+  const pitchKey = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 1.5
+  c.QB.actions = [{ kind: 'run', path: [v(c.QB.at.x + c.ps * 2.5, c.QB.at.y + 1.2), v(pitchKey - c.ps * 1.5, -1.6), v(pitchKey, 1), v(pitchKey + c.ps * 0.5, 10)], style: 'curve', fake: 'pitch' }]
+  c.tail.actions = [{ kind: 'run', path: [v(c.tail.at.x + c.ps * 4, c.tail.at.y), v(pitchKey + c.ps * 4, -3.2), v(pitchKey + c.ps * 6.5, 1), v(pitchKey + c.ps * 7.5, 12)], style: 'curve' }]
+  return { ballPath: snapOnly(), notes: 'Speed option: QB attacks the end man\'s outside shoulder. He takes the QB = pitch; he widens = QB turns up. Tight end arcs to the force player.' }
+}
+
+const WHAM: Gen = (c) => {
+  if (!c.tail) return null
+  const whammer = c.teB ?? c.get('U') ?? c.up
+  if (!whammer) return null
+  // the playside 3-technique / 1-technique is left unblocked at the line and whammed by the TE
+  line(c, c.PG, 'drive', { climb: true })
+  line(c, c.PT, 'reach')
+  line(c, c.teP, 'reach')
+  line(c, c.C, 'down', { climb: false })
+  line(c, c.BG, 'down')
+  line(c, c.BT, 'cut')
+  blk(whammer, 'wham', [v(whammer.at.x + (c.PG.at.x - whammer.at.x) * 0.6, -1.4), v(c.PG.at.x + c.ps * 0.6, -0.4)], { dir: c.dir })
+  stalk(c)
+  const aim = c.PG.at.x + c.ps * 0.2
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Wham: the playside guard climbs and leaves the 3-technique; the tight end comes across and whams him. Back hits the B gap.' }
+}
+
+const ISO: Gen = (c) => {
+  if (!c.tail || !c.up) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT, c.teP, c.teB]) line(c, q, 'drive')
+  const aim = gapX(c.f, 'B', c.ps)
+  blk(c.up, 'lead', [v(aim, -1.2), v(aim, 3)], { dir: c.dir })
+  stalk(c)
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Iso: man (big-on-big) blocking up front, the fullback isolates the playside backer in the B gap.' }
+}
+
+// ---------------------------------------------------------------- pass helpers
+
+const rt = (q: PlayPlayer, path: Vec[], style: 'sharp' | 'curve' = 'sharp') => { q.actions = [{ kind: 'route', path, style }] }
+const ins = (q: PlayPlayer, cx = 0) => -Math.sign(q.at.x - cx || 1)
+const R = {
+  go: (q: PlayPlayer) => [v(q.at.x + Math.sign(q.at.x) * 0.5, 4), v(q.at.x + Math.sign(q.at.x) * 1, 28)],
+  seam: (q: PlayPlayer) => [v(q.at.x, 6), v(Math.sign(q.at.x || 1) * Math.max(Math.abs(q.at.x) - 2, 7), 28)],
+  slant: (q: PlayPlayer) => [v(q.at.x, 1.5), v(q.at.x + ins(q) * 6, 7)],
+  hitch: (q: PlayPlayer) => [v(q.at.x, 5.5), v(q.at.x + ins(q) * 0.6, 4.6)],
+  out: (q: PlayPlayer) => [v(q.at.x, 12), v(q.at.x - ins(q) * 7, 11.5)],
+  corner: (q: PlayPlayer) => [v(q.at.x, 11), v(q.at.x - ins(q) * 7, 19)],
+  post: (q: PlayPlayer) => [v(q.at.x, 11), v(q.at.x + ins(q) * 7, 21)],
+  dig: (q: PlayPlayer) => [v(q.at.x, 14), v(q.at.x + ins(q) * 13, 14.5)],
+  curl: (q: PlayPlayer) => [v(q.at.x, 12), v(q.at.x + ins(q) * 1.2, 10.5)],
+  flat: (q: PlayPlayer) => [v(q.at.x - ins(q) * 2, Math.max(q.at.y + 1.5, 0.5)), v(q.at.x - ins(q) * 8, 2.5)],
+  shallow: (q: PlayPlayer) => [v(q.at.x + ins(q) * 1.5, 2), v(q.at.x + ins(q) * 18, 2.5)],
+  mesh: (q: PlayPlayer) => [v(q.at.x + ins(q) * 1.5, 4.5), v(q.at.x + ins(q) * 16, 6)],
+  stick: (q: PlayPlayer) => [v(q.at.x, 6), v(q.at.x - ins(q) * 0.6, 5.5)],
+  sit: (q: PlayPlayer) => [v(q.at.x, 8), v(q.at.x, 7.5)],
+  cross: (q: PlayPlayer) => [v(q.at.x, 8), v(q.at.x + ins(q) * 20, 18)],
+  swing: (q: PlayPlayer, s: number) => [v(q.at.x + s * 3, q.at.y + 0.5), v(q.at.x + s * 8, q.at.y + 3)],
+  check: (q: PlayPlayer, s: number) => [v(q.at.x + s * 1, q.at.y + 1.5), v(q.at.x + s * 4, 3)],
+}
+
+/** Pass protection for the line (and backs who stay in): big-on-big with pickup rules in the sim. */
+function protect(c: Ctx, backs: PlayPlayer[] = []) {
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT]) line(c, q, 'pass')
+  for (const b of backs) blk(b, 'pass', [v(b.at.x + 0.3 * Math.sign(b.at.x || 1), b.at.y + 0.4)])
+}
+function drop(c: Ctx, steps: 1 | 3 | 5) {
+  const depth = c.under ? { 1: 3, 3: 5, 5: 7 }[steps] : { 1: 6, 3: 6.5, 5: 7.5 }[steps]
+  c.QB.actions = [{ kind: 'pass', path: [v(c.QB.at.x, -depth)] }]
+  return depth
+}
+/** Throw time: drop + set (seconds after the snap). */
+const throwT = (c: Ctx, steps: 1 | 3 | 5, hitch = 0) => Math.round(((c.under ? { 1: 0.8, 3: 1.25, 5: 1.75 }[steps] : { 1: 0.7, 3: 1.05, 5: 1.5 }[steps]) + hitch) * 100) / 100
+
+const strongRec = (c: Ctx) => c.f.rec[c.f.strength].map((r) => c.get(r.id)!).filter((q) => !c.f.backs.some((b) => b.id === q.id))
+const weakRec = (c: Ctx) => c.f.rec[-c.f.strength].map((r) => c.get(r.id)!).filter((q) => !c.f.backs.some((b) => b.id === q.id))
+
+function passPlay(c: Ctx, target: PlayPlayer, steps: 1 | 3 | 5, hitch: number, notes: string, backsIn = true) {
+  drop(c, steps)
+  if (c.tail && !c.tail.actions.length) {
+    if (backsIn) blk(c.tail, 'pass', [v(c.tail.at.x, c.tail.at.y + 0.4)])
+    else rt(c.tail, R.check(c.tail, -c.f.strength), 'curve')
+  }
+  if (c.up && !c.up.actions.length) blk(c.up, 'pass', [v(c.up.at.x, c.up.at.y + 0.4)])
+  for (const q of c.pl) if (!q.actions.length && !OLS.includes(q.id) && q.id !== 'QB') rt(q, R.go(q))
+  return { ballPath: [...snapOnly(), { from: 'QB', to: target.id, t: throwT(c, steps, hitch), kind: 'pass' as const }], notes, type: 'pass' as const }
+}
+
+// ---------------------------------------------------------------- pass concepts
+
+const QUICK: Gen = (c) => {
+  protect(c)
+  const S = strongRec(c), W = weakRec(c)
+  for (const side of [S, W]) side.forEach((q, i) => rt(q, i === 0 ? R.slant(q) : R.hitch(q)))
+  const tgt = W[0] ?? S[0]
+  return tgt ? passPlay(c, tgt, 3, -0.1, 'Quick game: slants outside, hitches inside. Throw the slant on rhythm off the third step.') : null
+}
+
+const FOUR_VERTS: Gen = (c) => {
+  const S = strongRec(c), W = weakRec(c)
+  if (S.length + W.length < 4) return null
+  protect(c)
+  for (const side of [S, W]) side.forEach((q, i) => rt(q, i === 0 ? R.go(q) : R.seam(q), 'curve'))
+  if (c.tail) rt(c.tail, R.check(c.tail, c.f.strength), 'curve')
+  const seam = S[1] ?? W[1]
+  return passPlay(c, seam, 5, 0.25, 'Four verticals: outside go routes, inside seams bend to the hashes. Read the middle safety: throw the seam away from him.', false)
+}
+
+const MESH: Gen = (c) => {
+  const S = strongRec(c), W = weakRec(c)
+  if (!S.length || !W.length) return null
+  protect(c)
+  const a = S[S.length - 1], b = W[W.length - 1]
+  rt(a, R.mesh(a))
+  rt(b, [v(b.at.x + ins(b) * 1.5, 5.5), v(b.at.x + ins(b) * 16, 7)])
+  for (const q of [...S, ...W]) if (!q.actions.length) rt(q, Math.abs(q.at.x) > 15 ? R.corner(q) : R.sit(q))
+  if (c.tail) rt(c.tail, R.swing(c.tail, c.f.strength), 'curve')
+  return passPlay(c, a, 3, 0.55, 'Mesh: two shallow crossers rub at 5-6 yards, corner over the top, back swings. Throw the crosser running away from man coverage.', false)
+}
+
+const SMASH: Gen = (c) => {
+  const S = strongRec(c), W = weakRec(c)
+  if (S.length < 2) return null
+  protect(c, c.tail ? [c.tail] : [])
+  for (const side of [S, W]) {
+    side.forEach((q, i) => rt(q, i === 0 ? R.hitch(q) : i === 1 ? R.corner(q) : R.sit(q)))
+  }
+  return passPlay(c, S[1], 5, 0.2, 'Smash: #1 hitch at 5, #2 corner at 10-12. High-low the corner: he sinks = hitch, he squats = corner.')
+}
+
+const FLOOD: Gen = (c) => {
+  const S = strongRec(c)
+  if (S.length < 2) return null
+  protect(c)
+  rt(S[0], R.go(S[0]))
+  rt(S[1], R.out(S[1]))
+  const third = S[2] ?? c.tail
+  if (third) rt(third, R.flat(third), 'curve')
+  for (const q of weakRec(c)) rt(q, R.dig(q))
+  return passPlay(c, S[1], 5, 0.4, 'Flood: three levels to one side: go clears, #2 runs the deep out, #3 the flat. Read high to low.')
+}
+
+const STICK: Gen = (c) => {
+  const S = strongRec(c)
+  if (S.length < 2) return null
+  protect(c)
+  rt(S[0], R.go(S[0]))
+  const stickMan = S[S.length >= 3 ? 2 : 1]
+  rt(stickMan, R.stick(stickMan))
+  const flatMan = S.length >= 3 ? S[1] : c.tail
+  if (flatMan) rt(flatMan, R.flat(flatMan), 'curve')
+  for (const q of weakRec(c)) rt(q, R.slant(q))
+  return passPlay(c, stickMan, 3, 0.05, 'Stick: #1 clears with a fade, the stick sits at 6 facing the QB, the flat stretches the curl/flat defender.')
+}
+
+const CURL_FLAT: Gen = (c) => {
+  const S = strongRec(c)
+  if (!S.length) return null
+  protect(c)
+  rt(S[0], R.curl(S[0]))
+  const flat = S[1] ?? c.tail
+  if (flat) rt(flat, R.flat(flat), 'curve')
+  for (const q of weakRec(c)) rt(q, R.curl(q))
+  return passPlay(c, S[0], 5, 0.2, 'Curl / flat: curl at 12 back to 10, flat underneath. Read the curl/flat defender.')
+}
+
+const DAGGER: Gen = (c) => {
+  const S = strongRec(c)
+  if (S.length < 2) return null
+  protect(c, c.tail ? [c.tail] : [])
+  rt(S[1], R.seam(S[1]), 'curve')
+  rt(S[0], R.dig(S[0]))
+  for (const q of weakRec(c)) rt(q, R.post(q))
+  return passPlay(c, S[0], 5, 0.75, 'Dagger: the seam clears the safety, the dig comes in behind the backers at 14-15 yards.')
+}
+
+const Y_CROSS: Gen = (c) => {
+  const y = c.get('Y')
+  if (!y) return null
+  protect(c, c.tail ? [c.tail] : [])
+  rt(y, R.cross(y))
+  for (const q of [...strongRec(c), ...weakRec(c)]) if (q !== y) rt(q, Math.sign(q.at.x) === Math.sign(y.at.x) ? R.post(q) : R.go(q))
+  return passPlay(c, y, 5, 0.95, 'Y-cross: the Y runs a deep cross at 18 under the post; backside go clears the other half.')
+}
+
+const SHALLOW: Gen = (c) => {
+  const S = strongRec(c), W = weakRec(c)
+  if (!S.length || !W.length) return null
+  protect(c)
+  const sh = S[S.length - 1]
+  rt(sh, R.shallow(sh))
+  const dig = W[W.length - 1]
+  rt(dig, [v(dig.at.x, 12), v(dig.at.x + ins(dig) * 12, 12.5)])
+  for (const q of [...S, ...W]) if (!q.actions.length) rt(q, R.go(q))
+  return passPlay(c, sh, 3, 0.45, 'Shallow cross: the shallow at 2 yards under, the dig at 12 behind the backers, go routes clear.')
+}
+
+const PA_BOOT: Gen = (c) => {
+  if (!c.tail) return null
+  // run action one way (zone), QB boots the other way
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT]) line(c, q, 'zone')
+  const bootSide = -c.ps
+  const drag = c.teP ?? c.get('Y') ?? c.wide[0]
+  const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
+  c.tail.actions = [{ kind: 'run', path: runPath(c.tail.at, aim, c.ps).slice(0, 3), style: 'curve' }]
+  const q = c.QB.at
+  c.QB.actions = [
+    { kind: 'handoff', path: [v(q.x + c.ps * 0.8, q.y - 0.7)], fake: c.tail.id },
+    { kind: 'pass', path: [v(q.x + bootSide * 2.5, q.y - 2.2), v(q.x + bootSide * 7, q.y - 1)], style: 'curve' },
+  ]
+  if (drag) rt(drag, [v(drag.at.x - c.ps * 1, 1.5), v(drag.at.x - c.ps * 12, 5), v(bootSide * 14, 7)], 'curve')
+  for (const r of c.pl) {
+    if (r.actions.length || OLS.includes(r.id) || r.id === 'QB') continue
+    if (r === c.up) { blk(r, 'kick', [v(bootSide * 2, -2.5), v(bootSide * 5, -1.5)]); continue }
+    rt(r, Math.sign(r.at.x) === bootSide ? R.corner(r) : R.post(r))
+  }
+  return { ballPath: [...snapOnly(), { from: 'QB', to: drag!.id, t: 2.3, kind: 'pass' }], notes: 'Play-action boot: zone run action one way, QB fakes and boots the other way; the drag comes across to the flat, corner over the top.', type: 'pass' }
+}
+
+const BUBBLE: Gen = (c) => {
+  const S = strongRec(c)
+  if (S.length < 2) return null
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT]) line(c, q, 'zone')
+  if (c.tail) c.tail.actions = [{ kind: 'run', path: runPath(c.tail.at, -c.f.strength * 1.5, -c.f.strength).slice(0, 3), style: 'curve' }]
+  const bub = S[S.length - 1]
+  const st = bub.at, o = c.f.strength
+  rt(bub, [v(st.x + o * 1.5, st.y - 1.5), v(st.x + o * 4, st.y - 1.2), v(st.x + o * 6, 6)], 'curve')
+  for (const q of S) if (q !== bub) blk(q, 'drive', [v(q.at.x, 3)])
+  for (const q of weakRec(c)) rt(q, R.go(q))
+  c.QB.actions = [{ kind: 'pass', path: [v(c.QB.at.x, c.QB.at.y - 0.3)] }]
+  return { ballPath: [...snapOnly(), { from: 'QB', to: bub.id, t: 0.55, kind: 'pass' }], notes: 'Bubble screen: the inside slot bubbles out, the outside receivers stalk the defenders over them. Line run-blocks (no linemen downfield before the catch).', type: 'screen' }
+}
+
+const RB_SCREEN: Gen = (c) => {
+  if (!c.tail || c.under) return null
+  const s = -c.f.strength
+  for (const q of [c.BT, c.BG, c.C, c.PG, c.PT]) {
+    const releases = Math.sign(q.at.x || s) === s || q === c.C
+    q.actions = [{ kind: 'block', block: 'pass', path: footwork(c, q, 'pass') }]
+    if (releases) q.actions.push({ kind: 'block', block: 'drive', t0: 1.3, path: [v(s * (6 + Math.abs(q.at.x)), 1.5)] })
+  }
+  rt(c.tail, [v(c.tail.at.x + s * 1.5, c.tail.at.y - 0.3), v(s * 6.5, -4.5), v(s * 7.5, -3.5)], 'curve')
+  for (const q of [...strongRec(c), ...weakRec(c)]) rt(q, R.go(q))
+  c.QB.actions = [{ kind: 'pass', path: [v(c.QB.at.x, c.QB.at.y - 2.5)] }]
+  return { ballPath: [...snapOnly(), { from: 'QB', to: c.tail.id, t: 2.0, kind: 'pass' }], notes: 'Slow screen: the line sets, lets the rush through, then releases to the screen side to lead. Receivers clear out with go routes.', type: 'screen' }
+}
+
+// ---------------------------------------------------------------- catalog
+
+interface Entry { formation: string; concept: string; gen: Gen; dir: Dir; type: 'run' | 'pass' }
+
+const RUNS: Record<string, Gen> = {
+  'Inside Zone': IZ, 'Zone Read': ZONE_READ, 'Outside Zone': OZ, Power: POWER, 'Counter GT': COUNTER, Trap: TRAP, Duo: DUO,
+  Toss: TOSS, 'Buck Sweep': BUCK_SWEEP, 'Jet Sweep': JET, 'Speed Option': SPEED_OPTION, 'QB Power': QB_POWER, Wham: WHAM, Iso: ISO,
+}
+const PASSES: Record<string, Gen> = {
+  Quick: QUICK, 'Four Verts': FOUR_VERTS, Mesh: MESH, Smash: SMASH, Flood: FLOOD, Stick: STICK, 'Curl-Flat': CURL_FLAT,
+  Dagger: DAGGER, 'Y-Cross': Y_CROSS, Shallow: SHALLOW, 'PA Boot': PA_BOOT, 'Bubble Screen': BUBBLE, 'RB Screen': RB_SCREEN,
+}
+
+const run = (formation: string, concept: string, dir: Dir = 'R'): Entry => ({ formation, concept, gen: RUNS[concept], dir, type: 'run' })
+const pass = (formation: string, concept: string, dir: Dir = 'R'): Entry => ({ formation, concept, gen: PASSES[concept], dir, type: 'pass' })
+
+const ENTRIES: Entry[] = [
+  run('i-right', 'Inside Zone'), run('pistol-ace', 'Inside Zone'), run('gun-doubles', 'Inside Zone', 'L'), run('i-left', 'Inside Zone', 'L'),
+  run('gun-trips-rt', 'Zone Read', 'L'), run('gun-yoff-rt', 'Zone Read'),
+  run('i-right', 'Outside Zone'), run('pistol-wing-rt', 'Outside Zone'),
+  run('i-right', 'Power'), run('strong-i-rt', 'Power'), run('gun-yoff-rt', 'Power'), run('double-wing', 'Power'), run('i-left', 'Power', 'L'),
+  run('i-right', 'Counter GT'), run('pistol-ace', 'Counter GT'),
+  run('i-right', 'Trap'), run('wing-t-rt', 'Trap'),
+  run('ace-twins-rt', 'Duo'), run('pistol-ace', 'Duo', 'L'),
+  run('i-right', 'Toss'), run('wing-t-rt', 'Buck Sweep'),
+  run('gun-doubles', 'Jet Sweep'), run('pistol-wing-rt', 'Jet Sweep', 'L'),
+  run('gun-trips-rt', 'Speed Option'), run('gun-trey-rt', 'Speed Option'),
+  run('gun-trey-rt', 'QB Power'), run('gun-doubles', 'QB Power', 'L'),
+  run('ace-twins-rt', 'Wham'), run('i-right', 'Iso'), run('strong-i-rt', 'Iso'),
+  pass('gun-doubles', 'Quick'), pass('empty-trey', 'Quick'), pass('i-right', 'Quick'),
+  pass('gun-trips-rt', 'Four Verts'), pass('gun-doubles', 'Four Verts'), pass('gun-trips-lt', 'Four Verts'),
+  pass('gun-trips-rt', 'Mesh'), pass('gun-doubles', 'Mesh'),
+  pass('gun-doubles', 'Smash'), pass('gun-trey-rt', 'Smash'),
+  pass('gun-trips-rt', 'Flood'), pass('pistol-ace', 'Flood'),
+  pass('gun-trips-rt', 'Stick'), pass('gun-bunch-rt', 'Stick'), pass('gun-trips-lt', 'Stick'),
+  pass('gun-doubles', 'Curl-Flat'), pass('pistol-ace', 'Curl-Flat'),
+  pass('gun-doubles', 'Dagger'), pass('gun-trips-rt', 'Y-Cross'),
+  pass('empty-trey', 'Shallow'), pass('gun-doubles', 'Shallow'),
+  pass('i-right', 'PA Boot'), pass('pistol-ace', 'PA Boot'),
+  pass('gun-trips-rt', 'Bubble Screen'), pass('gun-doubles', 'RB Screen'),
+]
+
+export interface OffenseEntry { id: string; name: string; formation: string; concept: string; type: 'run' | 'pass'; dir: Dir }
+
+/** Build one library play. Returns null if the concept does not fit the formation. */
+export function buildOffense(formationId: string, concept: string, dir: Dir = 'R'): LibPlay | null {
+  const fm = formationById(formationId)
+  const gen = RUNS[concept] ?? PASSES[concept]
+  if (!fm || !gen) return null
+  const c = ctxFor(fm.players(), dir)
+  const out = gen(c)
+  if (!out) return null
+  for (const q of c.pl) if (!q.actions.length && OLS.includes(q.id)) line(c, q, 'pass')
+  const isRun = !!RUNS[concept]
+  const side = isRun ? ` ${dir === 'R' ? 'Rt' : 'Lt'}` : ''
+  return {
+    name: `${fm.name} ${concept}${side}`, side: 'O', formation: fm.name, concept, type: out.type ?? (isRun ? 'run' : 'pass'),
+    tags: ['library', isRun ? 'run' : 'pass'], players: c.pl, ballPath: out.ballPath, notes: out.notes,
+    libraryId: `off:${formationId}:${concept}:${dir}`,
+  }
+}
+
+export const OFFENSE_CATALOG: OffenseEntry[] = ENTRIES.map((e) => ({
+  id: `off:${e.formation}:${e.concept}:${e.dir}`, name: `${formationById(e.formation)!.name} ${e.concept}${e.type === 'run' ? ` ${e.dir === 'R' ? 'Rt' : 'Lt'}` : ''}`,
+  formation: e.formation, concept: e.concept, type: e.type, dir: e.dir,
+}))
+
+export const RUN_CONCEPTS = Object.keys(RUNS)
+export const PASS_CONCEPTS = Object.keys(PASSES)
+export const FORMATION_IDS = LIB_FORMATIONS.map((f) => f.id)
+
+export function offenseById(id: string): LibPlay | null {
+  const [, formation, concept, dir] = id.split(':')
+  return buildOffense(formation, concept, (dir as Dir) ?? 'R')
+}
