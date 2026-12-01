@@ -2,6 +2,7 @@ import type * as OrtNS from 'onnxruntime-web'
 import { modelUrl, TIERS } from './models'
 import { type DownloadProgress, loadModel } from './modelStore'
 import { COCO80_CLASSMAP, COCO91_CLASSMAP, decodeDetr, IMAGENET_MEAN, IMAGENET_STD, toTensor } from './preprocess'
+import { detectTiled, type TileOptions } from './tiles'
 import type { Box, DetClass, Pixels } from './types'
 
 /**
@@ -29,6 +30,11 @@ export interface DetectorConfig {
   numThreads?: number
   mean?: [number, number, number]
   std?: [number, number, number]
+  /**
+   * Sliced inference for small, distant players (tiles.ts): run on overlapping tiles plus the
+   * full frame and merge. Several passes per frame, so slower; null/undefined = one pass.
+   */
+  tiles?: Partial<TileOptions> | null
 }
 
 /** Baseline: the Fast tier (RF-DETR Nano, Apache-2.0). Tiers and device selection live in models.ts. */
@@ -95,21 +101,25 @@ export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress
   return {
     backend,
     async detect(px: Pixels): Promise<Box[]> {
-      toTensor(px, S, c.mean ?? IMAGENET_MEAN, c.std ?? IMAGENET_STD, buf)
-      const input = new ort.Tensor('float32', buf, [1, 3, S, S])
-      const out = await session.run({ [inName]: input })
-      const b = out[boxName]
-      const l = out[logitName]
-      const Q = b.dims[1]
-      const C = l.dims[2]
-      const map = c.classMap === 'auto' ? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP) : c.classMap
-      const boxes = decodeDetr((await b.getData()) as Float32Array, (await l.getData()) as Float32Array, Q, C, map, px.width, px.height, c.threshold)
-      b.dispose()
-      l.dispose()
-      return boxes
+      return c.tiles ? detectTiled(px, once, c.tiles) : once(px)
     },
     async dispose() {
       await session.release()
     },
+  }
+
+  async function once(px: Pixels): Promise<Box[]> {
+    toTensor(px, S, c.mean ?? IMAGENET_MEAN, c.std ?? IMAGENET_STD, buf)
+    const input = new ort.Tensor('float32', buf, [1, 3, S, S])
+    const out = await session.run({ [inName]: input })
+    const b = out[boxName]
+    const l = out[logitName]
+    const Q = b.dims[1]
+    const C = l.dims[2]
+    const map = c.classMap === 'auto' ? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP) : c.classMap
+    const boxes = decodeDetr((await b.getData()) as Float32Array, (await l.getData()) as Float32Array, Q, C, map, px.width, px.height, c.threshold)
+    b.dispose()
+    l.dispose()
+    return boxes
   }
 }

@@ -13,15 +13,25 @@ on:
       proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
       proposal_set: { description: 'set for proposals', default: 'commons' }
       proposal_tier: { description: 'tier for proposals', default: 'accurate' }
+      tiles: { description: 'tiling modes to compare: off, rN (N rows of tiles + full frame), @W = read frames W px wide', default: 'off,r1,r1@1920,r2@1920' }
+      soccer_limit: { description: 'max soccer images (tiled passes are slow; 0 = all 130)', default: '40' }
   push:
     branches: [feat/detector-v2]
-    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**', 'src/film/ai/models.ts', 'src/film/ai/preprocess.ts']
+    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**', 'src/film/ai/models.ts', 'src/film/ai/preprocess.ts', 'src/film/ai/tiles.ts']
 jobs:
   eval:
+    # one job per tier so tiled runs (up to 9 detector passes per frame) fit the time limit
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [fast, balanced, accurate]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
+      TIER: ${{ matrix.tier }}
       TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
+      TILES: ${{ inputs.tiles || 'off,r1,r1@1920,r2@1920' }}
+      SOCCER_LIMIT: ${{ inputs.soccer_limit || '40' }}
       NORMS: ${{ inputs.norms || 'imagenet' }}
       LIMIT: ${{ inputs.limit || '0' }}
       SETS: ${{ inputs.sets || 'commons,soccer' }}
@@ -70,28 +80,47 @@ jobs:
           node scripts/detector/roboflow.mjs --project=fh-technikum-wien-m15r2/american-football-player-detection --out=/tmp/data/nfl-amfb > /tmp/data/nfl-amfb.path || rm -f /tmp/data/nfl-amfb.path
           ls /tmp/data/*.path 2>/dev/null || { echo 'no NFL set could be fetched'; exit 1; }
       - name: Eval
+        if: contains(env.TIERS, matrix.tier)
         run: |
           mkdir -p /tmp/results
           if [ -d /tmp/data/commons ]; then
             node scripts/detector/eval.mjs --coco=/tmp/data/commons/_annotations.coco.json --name=american-football-pd \
-              --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
+              --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
           fi
           for s in nfl-roles nfl-players nfl-amfb; do
             if [ -f /tmp/data/$s.path ]; then
               node scripts/detector/eval.mjs --coco=$(cat /tmp/data/$s.path) --name=$s-cc-by \
-                --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
+                --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
             fi
           done
           if [ -d /tmp/data/soccer ]; then
             node scripts/detector/eval.mjs --coco=/tmp/data/soccer/_annotations.coco.json --name=soccer-broadcast-cc-by \
-              --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json
+              --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$SOCCER_LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json
           fi
-      - name: Report
-        run: node scripts/detector/report.mjs /tmp/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Proposals (hand-checking)
-        if: env.PROPOSALS != '0'
+        if: env.PROPOSALS != '0' && matrix.tier == env.PROPOSAL_TIER
         run: |
           node scripts/detector/eval.mjs --coco=/tmp/data/$PROPOSAL_SET/_annotations.coco.json --name=proposals --tiers=$PROPOSAL_TIER --norms=imagenet \
             --limit=$PROPOSALS --proposals=$PROPOSALS --cache=/tmp/models | grep '^IMG\|^PROPOSALS'
       - uses: actions/upload-artifact@v4
-        with: { name: detector-eval, path: /tmp/results/ }
+        with: { name: 'detector-eval-${{ matrix.tier }}', path: /tmp/results/ }
+  report:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'detector-eval-*', path: /tmp/results }
+      - name: Report
+        run: |
+          # each tier's set results share a file name, so merge per set across the tier folders
+          node -e '
+            const fs = require("fs"), p = require("path"), by = {};
+            for (const d of fs.readdirSync("/tmp/results")) for (const f of fs.readdirSync(p.join("/tmp/results", d)))
+              (by[f] ??= []).push(...JSON.parse(fs.readFileSync(p.join("/tmp/results", d, f), "utf8")));
+            fs.mkdirSync("/tmp/merged", { recursive: true });
+            for (const [f, rows] of Object.entries(by)) fs.writeFileSync(p.join("/tmp/merged", f), JSON.stringify(rows));'
+          node scripts/detector/report.mjs /tmp/merged/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: detector-eval, path: /tmp/merged/ }

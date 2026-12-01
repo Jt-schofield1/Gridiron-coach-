@@ -7,9 +7,14 @@
  *
  *   node scripts/detector/eval.mjs --coco=DIR/_annotations.coco.json --name=set \
  *     [--tiers=fast,balanced,accurate] [--norms=imagenet,none] [--threads=1] [--limit=N] \
- *     [--cache=/tmp/models] [--out=results.json] [--proposals=N] [--modelFile=local.onnx]
+ *     [--cache=/tmp/models] [--out=results.json] [--proposals=N] [--modelFile=local.onnx] \
+ *     [--tiles=off,r1,r2@1920]
  *
  * Images are scaled to at most 960 px wide first, like the film pipeline (detectWidth).
+ * --tiles compares sliced inference (src/film/ai/tiles.ts, the same code the app runs):
+ *   off = one pass on the whole frame; rN = N rows of overlapping square tiles + the full frame;
+ *   @W = read the frame at W px wide instead of 960 (what the app does when tiling is on).
+ * Diagnostics on stderr: categories, ground-truth box sizes, and recall split by box size.
  * Ground truth = every COCO category except balls and Roboflow's root category.
  * Prints one `RESULT {json}` line per tier x normalisation; --out also writes them to a file.
  * --proposals=N prints the first N images as base64 JPEGs with numbered boxes (for hand-checking labels).
@@ -28,6 +33,7 @@ import sharp from 'sharp'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const { TIERS, modelUrl } = await import(join(root, 'src/film/ai/models.ts'))
 const { toTensor, decodeDetr, IMAGENET_MEAN, IMAGENET_STD, COCO91_CLASSMAP, COCO80_CLASSMAP } = await import(join(root, 'src/film/ai/preprocess.ts'))
+const { detectTiled, tilePasses } = await import(join(root, 'src/film/ai/tiles.ts'))
 
 const arg = (k, d) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=').slice(1).join('=') ?? d
 const cocoPath = arg('coco')
@@ -40,6 +46,11 @@ const limit = Number(arg('limit', '0'))
 const cacheDir = arg('cache', '/tmp/models')
 const proposals = Number(arg('proposals', '0'))
 const DETECT_WIDTH = 960
+/** tiling modes: off | rN | rN@W */
+const tileModes = arg('tiles', 'off').split(',').map((m) => {
+  const [rows, w] = m.split('@')
+  return { id: m, rows: rows === 'off' ? 0 : Number(rows.replace(/^r/, '')), width: Number(w ?? DETECT_WIDTH) }
+})
 const IOU = 0.5
 const THRESHOLDS = [0.25, 0.35, 0.5]
 const APP_THRESHOLD = 0.35
@@ -65,15 +76,20 @@ for (const a of coco.annotations) {
 }
 let images = coco.images.filter((im) => existsSync(join(imgDir, im.file_name)))
 if (limit) images = images.slice(0, limit)
+{
+  const n = new Map()
+  for (const a of coco.annotations) n.set(a.category_id, (n.get(a.category_id) ?? 0) + 1)
+  console.error(`${setName} categories: ${coco.categories.map((c) => `${c.id}:${c.name}${ignoreCat.has(c.id) ? ' (ignored)' : ''}=${n.get(c.id) ?? 0}`).join(', ')}`)
+}
 
-async function loadImage(im) {
-  const scale = Math.min(1, DETECT_WIDTH / im.width)
+async function loadImage(im, maxWidth = DETECT_WIDTH) {
+  const scale = Math.min(1, maxWidth / im.width)
   const width = Math.round(im.width * scale)
   const height = Math.round(im.height * scale)
   const { data } = await sharp(join(imgDir, im.file_name)).rotate().resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const gt = (gtByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
   const ignore = (ignoreByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
-  return { ignore, px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt }
+  return { ignore, px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt, scale }
 }
 
 // ---------- models
@@ -122,8 +138,7 @@ const ioa = (a, b) => {
  * Greedy score-ordered matching at IoU >= 0.5. Returns per-prediction TP flags (sorted by score).
  * Unmatched predictions at least half inside an ignore region are dropped (neither TP nor FP).
  */
-function match(preds, gt, ignore = []) {
-  const used = new Array(gt.length).fill(false)
+function match(preds, gt, ignore = [], used = new Array(gt.length).fill(false)) {
   return [...preds].sort((a, b) => b.score - a.score).map((p) => {
     let best = -1
     let bestIou = IOU
@@ -158,6 +173,9 @@ function summarise(perImage, nGt) {
   return { at, ap50: ap }
 }
 
+/** box size buckets on the ORIGINAL image, COCO-style: small < 32x32 px, medium < 96x96, large above */
+const sizeOf = (g, scale) => { const a = (g.w / scale) * (g.h / scale); return a < 32 * 32 ? 'small' : a < 96 * 96 ? 'medium' : 'large' }
+const quant = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0 }
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0 }
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0)
 
@@ -175,8 +193,27 @@ async function drawProposals(im, boxes, gt) {
 const results = []
 const nGt = images.reduce((s, im) => s + (gtByImage.get(im.id)?.length ?? 0), 0)
 console.error(`${setName}: ${images.length} images, ${nGt} labelled people, threads=${threads}`)
-const loaded = []
-for (const im of images) loaded.push({ im, ...(await loadImage(im)) })
+const loadedAt = new Map()
+async function loadAll(width) {
+  if (!loadedAt.has(width)) {
+    const arr = []
+    for (const im of images) arr.push({ im, ...(await loadImage(im, width)) })
+    loadedAt.set(width, arr)
+  }
+  return loadedAt.get(width)
+}
+{
+  // ground-truth size diagnostics (fractions of the image, and COCO size buckets on the original)
+  const base = await loadAll(DETECT_WIDTH)
+  const hs = []; const ws = []; const buckets = { small: 0, medium: 0, large: 0 }; const res = new Map()
+  for (const { im, gt, px, scale } of base) {
+    res.set(`${im.width}x${im.height}`, (res.get(`${im.width}x${im.height}`) ?? 0) + 1)
+    for (const g of gt) { hs.push(g.h / px.height); ws.push(g.w / px.width); buckets[sizeOf(g, scale)]++ }
+  }
+  const f = (v) => `${(v * 100).toFixed(1)}%`
+  console.error(`${setName} resolutions: ${[...res].map(([k, v]) => `${k} x${v}`).join(', ')}`)
+  console.error(`${setName} GT box height/frame: p10 ${f(quant(hs, 0.1))}, median ${f(median(hs))}, p90 ${f(quant(hs, 0.9))}; width/frame: p10 ${f(quant(ws, 0.1))}, median ${f(median(ws))}; sizes ${JSON.stringify(buckets)}`)
+}
 
 for (const tierId of tiers) {
   const tier = TIERS[tierId]
@@ -187,29 +224,44 @@ for (const tierId of tiers) {
   const inName = session.inputNames.includes('pixel_values') ? 'pixel_values' : session.inputNames[0]
   const boxName = session.outputNames.find((n) => n === 'dets' || n === 'pred_boxes') ?? session.outputNames[0]
   const logitName = session.outputNames.find((n) => n === 'labels' || n === 'logits') ?? session.outputNames[1]
-  const S = tier.inputSize
+  const S = Number(arg('inputSize', tier.inputSize)) // --inputSize only for --modelFile smoke tests
   const buf = new Float32Array(3 * S * S)
-  for (const norm of norms) {
+  const runOnce = async (px, mean3, std3, timing) => {
+    const a = performance.now()
+    toTensor(px, S, mean3, std3, buf)
+    const b = performance.now()
+    const out = await session.run({ [inName]: new ort.Tensor('float32', buf, [1, 3, S, S]) })
+    const c = performance.now()
+    timing.pre += b - a
+    timing.run += c - b
+    const bx = out[boxName]
+    const lg = out[logitName]
+    const C = lg.dims[2]
+    const map = C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP
+    return decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player')
+  }
+  for (const norm of norms) for (const mode of tileModes) {
+    const loaded = await loadAll(mode.width)
     const mean3 = norm === 'imagenet' ? IMAGENET_MEAN : [0, 0, 0]
     const std3 = norm === 'imagenet' ? IMAGENET_STD : [1, 1, 1]
     const perImage = []
     const runMs = []
     const preMs = []
+    const bySize = { small: [0, 0], medium: [0, 0], large: [0, 0] } // [found, total] at the app threshold
     let shown = 0
+    let passes = 1
     for (let k = 0; k < loaded.length; k++) {
-      const { im, px, gt, ignore } = loaded[k]
-      const a = performance.now()
-      toTensor(px, S, mean3, std3, buf)
-      const b = performance.now()
-      const out = await session.run({ [inName]: new ort.Tensor('float32', buf, [1, 3, S, S]) })
-      const c = performance.now()
-      if (k >= 2 || loaded.length <= 2) { preMs.push(b - a); runMs.push(c - b) } // first two runs are warm-up
-      const bx = out[boxName]
-      const lg = out[logitName]
-      const C = lg.dims[2]
-      const map = C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP
-      const preds = decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player')
+      const { im, px, gt, ignore, scale } = loaded[k]
+      const timing = { pre: 0, run: 0 }
+      const preds = mode.rows
+        ? await detectTiled(px, (p) => runOnce(p, mean3, std3, timing), { rows: mode.rows })
+        : await runOnce(px, mean3, std3, timing)
+      if (mode.rows) passes = tilePasses(px.width, px.height, { rows: mode.rows })
+      if (k >= 2 || loaded.length <= 2) { preMs.push(timing.pre); runMs.push(timing.run) } // first two frames are warm-up
       perImage.push(match(preds, gt, ignore))
+      const used = new Array(gt.length).fill(false)
+      match(preds.filter((p) => p.score >= APP_THRESHOLD), gt, ignore, used)
+      gt.forEach((g, i) => { const b = bySize[sizeOf(g, scale)]; b[1]++; if (used[i]) b[0]++ })
       if (shown < proposals) {
         shown++
         const shownBoxes = preds.filter((p) => p.score >= 0.2).sort((p, q) => q.score - p.score)
@@ -222,9 +274,11 @@ for (const tierId of tiers) {
     const sum = summarise(perImage, nGt)
     const r = {
       set: setName, images: loaded.length, people: nGt, tier: tierId, model: tier.model, inputSize: S, norm, threads,
+      tiles: mode.id, passes, frameWidth: mode.width,
       ap50: +sum.ap50.toFixed(4),
       at: Object.fromEntries(Object.entries(sum.at).map(([t, v]) => [t, { ...v, recall: +v.recall.toFixed(4), precision: +v.precision.toFixed(4) }])),
       app: { threshold: APP_THRESHOLD, ...sum.at[APP_THRESHOLD] },
+      recallBySize: Object.fromEntries(Object.entries(bySize).map(([k, [f, t]]) => [k, { recall: t ? +(f / t).toFixed(4) : null, n: t }])),
       ms: { run: +median(runMs).toFixed(1), runMean: +mean(runMs).toFixed(1), preprocess: +median(preMs).toFixed(1), createSession: createMs },
       node: process.version, cpu: (await import('node:os')).cpus()[0]?.model,
     }
