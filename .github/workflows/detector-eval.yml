@@ -1,0 +1,33 @@
+name: Detector eval
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/detector-v2]
+    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**']
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: HF models
+        run: |
+          set -x
+          for q in rfdetr rf-detr rf_detr; do curl -s "https://huggingface.co/api/models?search=$q&limit=100" | jq -r '.[].id'; done | sort -u
+          for m in onnx-community/rfdetr_nano-ONNX onnx-community/rfdetr_small-ONNX onnx-community/rfdetr_medium-ONNX onnx-community/rfdetr_base-ONNX onnx-community/rfdetr_large-ONNX; do
+            echo "== $m"; curl -s "https://huggingface.co/api/models/$m?blobs=true" | jq -c '{id, cardData, siblings: [.siblings[]? | {rfilename, size}]}'
+            curl -sL "https://huggingface.co/$m/raw/main/README.md" | head -30
+            curl -sL "https://huggingface.co/$m/raw/main/config.json" | head -c 1500; echo
+          done
+      - name: HF datasets
+        run: |
+          for q in football nfl american-football gridiron; do echo "== $q"; curl -s "https://huggingface.co/api/datasets?search=$q&limit=60&full=true" | jq -r '.[] | [.id, ((.cardData.license // .tags) | tostring)] | @tsv' | head -60; done
+      - name: Roboflow
+        run: |
+          for u in https://universe.roboflow.com/elexoft/nfl_player_roles_detection https://universe.roboflow.com/darshana/nfl-player-detection-06af8 https://api.roboflow.com/elexoft/nfl_player_roles_detection https://api.roboflow.com/darshana/nfl-player-detection-06af8 https://api.roboflow.com/elexoft/nfl_player_roles_detection/1/coco "https://universe.roboflow.com/ds/elexoft"; do
+            echo "== $u"; curl -s -o /tmp/r -w '%{http_code} %{content_type}\n' "$u"; head -c 600 /tmp/r; echo
+          done
+      - name: Wikimedia
+        run: |
+          curl -s -A 'gridiron-ci/1.0' 'https://commons.wikimedia.org/w/api.php?action=query&list=categorymembers&cmtitle=Category:American_football_games&cmtype=subcat|file&cmlimit=50&format=json' | jq -r '.query.categorymembers[].title' | head -60
+      - name: pip
+        run: pip index versions rfdetr 2>/dev/null | head -3; pip download --no-deps rfdetr -d /tmp/rf -q && ls /tmp/rf
