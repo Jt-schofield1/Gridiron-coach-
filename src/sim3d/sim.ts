@@ -53,6 +53,8 @@ export interface SimPlayer {
   start: Vec
   actions: Action[]
   note?: string
+  /** defensive rule card (library defenses) */
+  rule?: DefRule
 }
 
 export interface SimResult {
@@ -306,7 +308,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   ]
   const numbers = assignNumbers(raw)
   const players: SimPlayer[] = raw.map((p, i) => ({
-    key: `${p.team}:${p.id}`, id: p.id, pos: p.pos, team: p.team, number: numbers[i], start: { ...p.at }, actions: p.actions, note: p.note,
+    key: `${p.team}:${p.id}`, id: p.id, pos: p.pos, team: p.team, number: numbers[i], start: { ...p.at }, actions: p.actions, note: p.note, rule: p.rule,
   }))
   const n = players.length
   const findIdx = (team: 'O' | 'D', id?: string) => (id ? raw.findIndex((p) => p.team === team && p.id === id) : -1)
@@ -1219,6 +1221,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       let face: number
       if (a.mode === 'engaged' && a.engaged >= 0) face = headingOf(sub(agents[a.engaged].p, a.p))
       else if (sp > 0.6 && a.backpedal) face = headingOf(mul(a.v, -1))
+      else if (sp > 0.6 && a.mode === 'path' && a.act?.kind === 'block' && ['pull', 'trap'].includes(a.act.block ?? '') && a.v.y < 0)
+        // a puller's depth step: hips open to the play side, shoulders stay square-ish to the line, never turned to his own goal line
+        face = headingOf({ x: a.v.x || 1e-3, y: Math.max(a.v.y, -0.35 * Math.abs(a.v.x)) })
       else if (sp > 0.6) face = headingOf(a.v)
       else if (a.team === 'D') face = headingOf(sub(ball.pos, a.p))
       else face = a.heading

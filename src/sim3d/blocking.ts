@@ -83,6 +83,19 @@ export function assignBlocks(blockers: BlockerIn[], defenders: DefenderIn[]): Ma
     return pb * b.p.x - pa * a.p.x || OL_ORDER.indexOf(a.id) - OL_ORDER.indexOf(b.id)
   })
 
+  // 0) a wrapping puller owns the playside backer (the man the down blocks leave for him), so the
+  //    line's climb rules don't take him. The end man on the line is left for the kick-out.
+  const reserved = new Map<number, DefenderIn>()
+  for (const b of blockers) {
+    if (kindOf(b) !== 'pull' || b.act.finish === 'kick' || b.act.finish === 'lead') continue
+    const ps = psOf(b)
+    const hx = b.act.path[b.act.path.length - 1]?.x ?? b.p.x
+    const pt = blockers.find((x) => x.id === (ps > 0 ? 'RT' : 'LT'))?.p.x ?? cx + ps * 4.4
+    const emolD = nearest(defenders, { x: pt + ps * 1.5, y: 1 }, (d) => (d.p.x - pt) * ps > -0.8 && d.p.y < 6 && (d.p.x - pt) * ps < 9, new Set())
+    const d = nearest(LB, { x: hx, y: 4 }, (x) => Math.abs(x.p.x - hx) < 7 && x !== emolD, claimedLB)
+    if (d) { reserved.set(b.i, d); claimedLB.add(d.i) }
+  }
+
   // 1) combos and doubles
   for (const b of ordered) {
     const k = kindOf(b)
@@ -144,7 +157,8 @@ export function assignBlocks(blockers: BlockerIn[], defenders: DefenderIn[]): Ma
       case 'down': {
         if (b.act.climb) { set(b, { target: backer(b.p, -ps * 0.6)?.i ?? -1, second: -1 }); break }
         const d = nearest(DL, { x: b.p.x - ps * 1.2, y: 1 }, (d) => dx(d) <= 0.4 && dx(d) >= -2.7, claimed)
-        set(b, { target: d?.i ?? backer(b.p, -ps)?.i ?? -1, second: -1 })
+        // nobody to down-block: climb to the backside backer (the puller wraps for the playside one)
+        set(b, { target: d?.i ?? nearest(LB, { x: b.p.x - ps * 4, y: 4 }, (x) => Math.abs(x.p.x - b.p.x) < 8, claimedLB)?.i ?? backer(b.p, -ps)?.i ?? -1, second: -1 })
         break
       }
       case 'drive': {
@@ -186,7 +200,13 @@ export function assignBlocks(blockers: BlockerIn[], defenders: DefenderIn[]): Ma
     let d: DefenderIn | undefined
     if (k === 'wham') d = nearest(DL, { x: hx, y: 1 }, () => true, claimed)
     else if (k === 'arc' || (k === 'pull' && b.act.finish === 'lead')) d = nearest(defenders, { x: hx + ps * 2, y: 4 }, (x) => x.p.y > 1 && x.p.y < 10 && (x.p.x - hx) * ps > -3, new Set([...claimed, ...claimedLB]))
-    else d = nearest(LB, { x: hx, y: 4 }, (x) => Math.abs(x.p.x - hx) < 7, claimedLB) ?? nearest(LB, { x: hx, y: 4 }, () => true, new Set())
+    // wrap: the playside backer; if every backer near the hole is spoken for, a puller takes the first
+    // unblocked defender who can fill it (a box safety, a scraping backer) -- never a teammate's man
+    else d = reserved.get(b.i) ?? nearest(LB, { x: hx, y: 4 }, (x) => Math.abs(x.p.x - hx) < 7, claimedLB)
+      ?? (k === 'pull'
+        ? nearest(defenders, { x: hx, y: 4 }, (x) => x.p.y > 1 && x.p.y < 12 && Math.abs(x.p.x - hx) < 10, new Set([...claimed, ...claimedLB]))
+        // a lead back with no free backer leads on the nearest one anyway (iso: two on the Mike)
+        : nearest(LB, { x: hx, y: 4 }, () => true, new Set()))
     set(b, { target: d?.i ?? -1, second: -1, finish: b.act.finish })
   }
   // 4) perimeter: receivers stalk the defender over them

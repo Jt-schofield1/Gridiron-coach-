@@ -394,9 +394,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
             )}
             <ScoreBug play={homeTeam === 'O' ? sim.offense : sim.defense} opp={opp} t={uiT} result={done ? resultText : null} />
             {isOffense && (
-              <Button variant={pickerOpen ? 'line' : 'soft'} className="pointer-events-auto" aria-expanded={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>
-                Run it against
-              </Button>
+              <div className="pointer-events-auto"><Chip on={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>Run it against</Chip></div>
             )}
           </div>
           <div className="pointer-events-auto bg-surface/95 px-2 pt-1 shadow-lg">

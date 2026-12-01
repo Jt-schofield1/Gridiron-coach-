@@ -10,6 +10,7 @@ import { buildDefense, alignDefenders } from '../playbook/library/defense'
 import { analyzeFormation, gapX } from '../playbook/library/analyze'
 import { DT, FLAG, STRIDE, maxSpeedFor, samplePlayer, simulate, type SimResult } from './sim'
 import { classify } from './blocking'
+import { describeAssignment } from './assign'
 
 const stamp = (p: Omit<Play, 'id' | 'createdAt' | 'updatedAt'>, id: string) => ({ ...p, id, createdAt: 0, updatedAt: 0 }) as Play
 const call = (s: string): DefenseCall => { const [front, coverage, pressure] = s.split(':'); return { front, coverage, pressure } }
@@ -178,6 +179,37 @@ describe('offensive line rules', () => {
         let close = Infinity
         for (let t = 0.5; t < 2.5; t += 0.05) { const p = at(s, b.i, t), q = at(s, b.target, t); close = Math.min(close, Math.hypot(p.x - q.x, p.y - q.y)) }
         expect(close, def).toBeLessThan(3.5)
+      }
+    }
+  })
+
+  it('Power / Counter: no two blockers share a man; the wrapping puller owns the playside backer and the uncovered down blocker climbs backside', () => {
+    for (const id of ['off:i-right:Power:R', 'off:strong-i-rt:Power:R', 'off:i-right:Counter GT:R', 'off:gun-yoff-rt:Power:R']) for (const def of DEFENSES) {
+      const s = run(id, def)
+      const line = s.blocks.filter((b) => ['LT', 'LG', 'C', 'RG', 'RT', 'Y', 'FB', 'H'].includes(s.players[b.i].id) && b.target >= 0 && b.kind !== 'combo' && b.kind !== 'double')
+      const targets = line.map((b) => b.target)
+      expect(new Set(targets).size, `${id} vs ${def}: ${line.map((b) => `${s.players[b.i].id}->${s.players[b.target].id}`).join(' ')}`).toBe(targets.length)
+      const wrap = s.blocks.find((b) => b.kind === 'pull' && b.finish !== 'kick')
+      if (!wrap || wrap.target < 0) continue
+      const pl = s.players[wrap.target]
+      // a backer when there is one near the hole, otherwise a box defender -- never a deep player
+      expect(pl.start.y, `${id} vs ${def}: wrap on ${pl.id}`).toBeLessThan(12)
+      const climb = s.blocks.find((b) => b.kind === 'down' && b.target >= 0 && s.players[b.target].start.y > 2.2)
+      if (climb && def.startsWith('43')) expect((s.players[climb.target].start.x - pl.start.x) * wrap.ps, `${id} vs ${def}: the climber goes backside of the puller's man`).toBeLessThan(0)
+      // the coach-facing assignment card says what the rule engine decided
+      expect(describeAssignment(s, wrap.i)[0]).toMatch(/^Pull (right|left).*block #\d+/)
+    }
+  })
+
+  it('a pulling lineman opens his hips to the play side: he never turns his back to the line', () => {
+    for (const id of ['off:i-right:Power:R', 'off:i-left:Power:L', 'off:i-right:Counter GT:R', 'off:i-right:Trap:R']) {
+      const s = run(id, '43-over:c3s:none')
+      for (const b of s.blocks.filter((x) => x.kind === 'pull' || x.kind === 'trap')) {
+        for (let t = 0; t < 1.2; t += 0.05) {
+          const p = samplePlayer(s, b.i, t)
+          if (!(p.flags & FLAG.pull)) continue
+          expect(Math.abs(p.heading) * 180 / Math.PI, `${id} ${s.players[b.i].id} at ${t.toFixed(2)}`).toBeLessThan(115)
+        }
       }
     }
   })

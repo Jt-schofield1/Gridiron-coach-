@@ -14,6 +14,9 @@ const only = process.argv.slice(2)
 const browser = await chromium.launch({ executablePath, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
 const errors = []
 
+const IPAD = { width: 834, height: 1194 }
+const enc = encodeURIComponent
+
 async function open(query, viewport = { width: 1440, height: 900 }) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 })
   const page = await ctx.newPage()
@@ -42,7 +45,63 @@ async function frame(page, { t, preset, cam, look, select }) {
   })
 }
 
+async function shoot(page, name, opts) {
+  const info = await frame(page, opts)
+  await page.screenshot({ path: `${OUT}/sim-v2-${name}.png` })
+  console.log(name, JSON.stringify(info))
+  return info
+}
+
 const shots = {
+  async pull() {
+    // Power O from the I: the backside guard pulls and wraps for the playside backer
+    for (const [vp, tag] of [[undefined, ''], [IPAD, '-ipad']]) {
+      const { page, ctx } = await open(`lib=${enc('off:i-right:Power:R')}&def=43-over:c3s:none`, vp)
+      await shoot(page, `pull-endzone${tag}`, { t: 0.55, preset: 'endzone' })
+      // same end-zone angle, pulled in tight on the line
+      await shoot(page, `pull-endzone-close${tag}`, { t: 0.55, cam: [0.5, -15, 5.5], look: [1.5, 0, 0.5] })
+      await ctx.close()
+    }
+  },
+  async combo() {
+    // Duo: double teams on the down linemen, the uncovered man climbs late
+    for (const [vp, tag] of [[undefined, ''], [IPAD, '-ipad']]) {
+      const { page, ctx } = await open(`lib=${enc('off:ace-twins-rt:Duo:R')}&def=43-over:c3s:none`, vp)
+      await shoot(page, `combo${tag}`, { t: 0.5, cam: [5, -6, 3.2], look: [0.5, 1, 0.6] })
+      await ctx.close()
+    }
+  },
+  async cover2() {
+    // Cover 2 vs Four Verts: halves safeties split the inside seams, corners squat and sink
+    for (const [vp, tag] of [[undefined, ''], [IPAD, '-ipad']]) {
+      const { page, ctx } = await open(`lib=${enc('off:gun-doubles:Four Verts:R')}&def=43-over:c2:none`, vp)
+      await page.getByRole('button', { name: 'All routes' }).click()
+      await shoot(page, `cover2-four-verts${tag}`, { t: 1.9, cam: [0, -20, 34], look: [0, 9, 0] })
+      await ctx.close()
+    }
+  },
+  async eyes() {
+    for (const [vp, tag] of [[undefined, ''], [IPAD, '-ipad']]) {
+      const { page, ctx } = await open(`lib=${enc('off:i-right:Power:R')}&def=43-over:c3s:none`, vp)
+      const lg = await page.evaluate(() => window.__sim3d.current.sim.players.findIndex((p) => p.team === 'O' && p.id === 'LG'))
+      await shoot(page, `eyes${tag}`, { t: 0.45, preset: 'eyes', select: lg })
+      await ctx.close()
+    }
+  },
+  async picker() {
+    for (const [vp, tag] of [[undefined, ''], [IPAD, '-ipad']]) {
+      const { page, ctx } = await open(`lib=${enc('off:gun-doubles:Four Verts:R')}`, vp)
+      await page.getByRole('button', { name: 'Run it against' }).click()
+      await page.getByTestId('defense-picker').getByRole('radio', { name: 'Cover 2', exact: true }).click()
+      await shoot(page, `defense-picker${tag}`, { t: -0.6, preset: 'broadcast' })
+      await ctx.close()
+    }
+  },
+  async stanceIpad() {
+    const { page, ctx } = await open('play=0', IPAD)
+    await shoot(page, 'stance-ipad', { t: -0.6, cam: [9, -7, 2.2], look: [0, -1.5, 0.9] })
+    await ctx.close()
+  },
   async stance() {
     const { page, ctx } = await open('play=0')
     const info = await frame(page, { t: -0.6, cam: [9, -7, 2.2], look: [0, -1.5, 0.9] })
