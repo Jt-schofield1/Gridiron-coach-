@@ -15,7 +15,7 @@
 import { BALL_STRIDE, FLAG, STRIDE, type SimResult } from '../sim'
 
 export interface Exchange {
-  kind: 'snap' | 'handoff' | 'pitch'
+  kind: 'snap' | 'handoff' | 'pitch' | 'pass' | 'breakup'
   /** giver / receiver player index */
   a: number
   b: number
@@ -24,20 +24,31 @@ export interface Exchange {
   t1: number
   /** shotgun / pistol snap (ball travels through the air) */
   gun: boolean
+  /** the receiver ends up with the ball (false: incomplete / broken up / intercepted) */
+  done: boolean
 }
 
-/** Every snap, handoff and pitch, with the time the receiver actually has the ball. */
+/** Every snap, handoff, pitch and pass, with the time the receiver actually has the ball. */
 export function findExchanges(sim: SimResult): Exchange[] {
   const out: Exchange[] = []
   for (const e of sim.events) {
-    if (e.kind !== 'snap' && e.kind !== 'handoff' && e.kind !== 'pitch') continue
+    if (e.kind === 'breakup' && e.a !== undefined && e.b !== undefined) {
+      // a = the defender who knocks it away from receiver b
+      out.push({ kind: 'breakup', a: e.a, b: e.b, t0: e.t - 0.3, t1: e.t, gun: false, done: false })
+      continue
+    }
+    if (e.kind !== 'snap' && e.kind !== 'handoff' && e.kind !== 'pitch' && e.kind !== 'pass') continue
     if (e.a === undefined || e.b === undefined) continue
     let f = Math.max(0, Math.round((e.t - sim.tStart) / sim.dt))
-    while (f < sim.frameCount - 1 && sim.ball[f * BALL_STRIDE + 3] !== e.b) f++
+    // a pass is caught by whoever ends up with it (the receiver, or a defender who intercepts it)
+    const got = (h: number) => (e.kind === 'pass' ? h >= 0 && h !== e.a : h === e.b)
+    while (f < sim.frameCount - 1 && !got(sim.ball[f * BALL_STRIDE + 3])) f++
+    const rcv = e.kind === 'pass' && got(sim.ball[f * BALL_STRIDE + 3]) ? sim.ball[f * BALL_STRIDE + 3] : e.b
     const t1 = sim.tStart + f * sim.dt
     const A = sim.players[e.a].start, B = sim.players[e.b].start
     const gun = e.kind === 'snap' && Math.hypot(A.x - B.x, A.y - B.y) > 2.5
-    out.push({ kind: e.kind, a: e.a, b: e.b, t0: e.t, t1: Math.max(t1, e.t + 1e-3), gun })
+    const done = got(sim.ball[f * BALL_STRIDE + 3])
+    out.push({ kind: e.kind, a: e.a, b: rcv, t0: e.t, t1: Math.max(t1, e.t + 1e-3), gun, done })
   }
   return out
 }
@@ -50,13 +61,15 @@ export type AnchorKind =
   | 'belly' // in the pocket, across the belt
   | 'carry' // whatever the arm overlay holds (tuck / throwing hand): the rig's ball anchor
   | 'flight' // the sim's ball position (in the air)
-export interface Anchor { p: number; k: AnchorKind }
+  | 'toss' // pitch release: both hands extended low toward player `o`
+  | 'hands' // catching: hands out in front of the face mask
+export interface Anchor { p: number; k: AnchorKind; o?: number }
 /**
  * top: one hand on top of the ball (center). stack: under center, right hand up, left hand under it.
  * sides: two hands on either side (QB carry / mesh / catch). clamp: receiving a handoff, inside hand on
- * top of the ball and outside hand under it.
+ * top of the ball and outside hand under it. swat: a defender's near hand punches through the ball.
  */
-export type GripStyle = 'top' | 'stack' | 'sides' | 'clamp'
+export type GripStyle = 'top' | 'stack' | 'sides' | 'clamp' | 'swat'
 export interface Grip { p: number; style: GripStyle; w: number; at: Anchor | null }
 
 export interface BallPlan {
@@ -70,13 +83,15 @@ export interface BallPlan {
   lift: number
   /** shotgun snap in the air: position = sim flight, corrected to land in the QB's hands */
   gunFlight: boolean
-  /** the gun snap's landing correction weight / when the sim ball lands */
+  /** when the sim ball lands (the in-flight correction pulls it into the `to` anchor by then) */
   tLand: number
+  /** when the flight left `from` (a non-'flight' `from` is blended out over the first part of the flight) */
+  tFrom: number
   grips: Grip[]
 }
 
 export const newPlan = (): BallPlan => ({
-  active: false, from: { p: -1, k: 'spot' }, to: { p: -1, k: 'spot' }, u: 0, lift: 0, gunFlight: false, tLand: 0, grips: [],
+  active: false, from: { p: -1, k: 'spot' }, to: { p: -1, k: 'spot' }, u: 0, lift: 0, gunFlight: false, tLand: 0, tFrom: 0, grips: [],
 })
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
@@ -90,11 +105,15 @@ export const SECURE = 0.25
 export const TUCK = 0.4
 /** QB's empty hands stay at his belly (carry-out fake) this long after the give */
 export const FAKE = 0.75
+/** QB's pitch: both hands swing the ball out toward the back this long before it leaves them */
+export const PITCH_WIND = 0.16
+/** receiver's hands reach for a pass / pitch this long before it arrives */
+export const CATCH_LEAD = 0.3
 
 function set(out: BallPlan, from: Anchor, to: Anchor, u: number, lift = 0) {
   out.active = true
-  out.from.p = from.p; out.from.k = from.k
-  out.to.p = to.p; out.to.k = to.k
+  out.from.p = from.p; out.from.k = from.k; out.from.o = from.o
+  out.to.p = to.p; out.to.k = to.k; out.to.o = to.o
   out.u = u
   out.lift = lift
 }
@@ -139,8 +158,8 @@ export function planAt(xs: Exchange[], t: number, holder: number, chestW: (i: nu
     return out
   }
   // ---- the QB's give (handoff / pitch), if any
-  const h = xs.find((x) => x !== s && x.a === Q && x.t0 >= s.t0)
-  const meshT = h ? Math.max(s.t1, h.t0 - MESH_LEAD) : Infinity
+  const h = xs.find((x) => (x.kind === 'handoff' || x.kind === 'pitch') && x.a === Q && x.t0 >= s.t0)
+  const meshT = !h ? Infinity : h.kind === 'pitch' ? Math.max(s.t1, h.t0 - PITCH_WIND) : Math.max(s.t1, h.t0 - MESH_LEAD)
   // under center the QB secures the ball to his belly, unless the give comes first (quick trap / dive)
   const secureEnd = Math.min(s.t1 + SECURE, meshT)
   const quickGive = !s.gun && secureEnd - s.t1 < 0.08
@@ -168,6 +187,51 @@ export function planAt(xs: Exchange[], t: number, holder: number, chestW: (i: nu
     }
     return out
   }
+  if (h && h.kind === 'pitch' && t >= meshT) {
+    const R = h.b
+    if (t < h.t0) {
+      // two hands swing the ball off the belly and out toward the back (underhand toss)
+      set(out, { p: Q, k: quickGive ? 'under' : 'chest' }, { p: Q, k: 'toss', o: R }, smooth((t - meshT) / (h.t0 - meshT)))
+      grip(out, Q, 'sides', 1)
+      return out
+    }
+    if (h.done && t < h.t1) {
+      // in the air: leaves the QB's hands, lands in the back's hands; the QB's arms follow through
+      const u = (t - h.t0) / (h.t1 - h.t0)
+      set(out, { p: Q, k: 'toss', o: R }, { p: R, k: 'hands' }, smooth(u))
+      out.gunFlight = true
+      out.tLand = h.t1
+      out.tFrom = h.t0
+      grip(out, Q, 'sides', 1 - smooth((u - 0.1) / 0.6), { p: Q, k: 'toss', o: R })
+      grip(out, R, 'sides', smooth((t - (h.t1 - CATCH_LEAD)) / (CATCH_LEAD * 0.8)), { p: R, k: 'hands' }) // hands set, ball comes into them
+      return out
+    }
+    if (h.done && t < h.t1 + TUCK) return tuck(out, R, t - h.t1)
+    if (!h.done) return out
+  }
+  // ---- a pass broken up: the defender's hand goes through the ball as it arrives (the receiver's hands are
+  // up for it from the catch overlay)
+  const bu = xs.find((x) => x.kind === 'breakup' && t >= x.t0 && t < x.t1 + 0.2)
+  if (bu) {
+    set(out, { p: bu.b, k: 'flight' }, { p: bu.b, k: 'flight' }, 0)
+    // the receiver's hands are set for it, then drop when it's gone
+    grip(out, bu.b, 'sides', t < bu.t1 ? smooth((t - bu.t0) / 0.2) : 1 - smooth((t - bu.t1) / 0.2), { p: bu.b, k: 'hands' })
+    grip(out, bu.a, 'swat', t < bu.t1 ? smooth((t - bu.t0) / (bu.t1 - bu.t0 - 0.05)) : 1 - smooth((t - bu.t1) / 0.2))
+    return out
+  }
+  // ---- a caught pass: the ball goes into the receiver's hands, then he tucks it
+  const c = xs.find((x) => x.kind === 'pass' && x.done && t >= x.t1 - CATCH_LEAD && t < x.t1 + TUCK)
+  if (c) {
+    if (t < c.t1) {
+      const u = smooth((t - (c.t1 - CATCH_LEAD)) / CATCH_LEAD)
+      set(out, { p: c.b, k: 'flight' }, { p: c.b, k: 'hands' }, u)
+      out.gunFlight = true
+      out.tLand = c.t1
+      grip(out, c.b, 'sides', smooth(((t - (c.t1 - CATCH_LEAD)) / CATCH_LEAD) * 1.6), { p: c.b, k: 'hands' })
+      return out
+    }
+    return tuck(out, c.b, t - c.t1)
+  }
   // ---- under center: secure the ball from the center's seat to the belly
   if (!s.gun && t < secureEnd && holder === Q) {
     set(out, { p: Q, k: 'under' }, { p: Q, k: 'chest' }, quickGive ? 0 : smooth((t - s.t1) / (secureEnd - s.t1)))
@@ -182,6 +246,14 @@ export function planAt(xs: Exchange[], t: number, holder: number, chestW: (i: nu
       grip(out, holder, 'sides', w)
     }
   }
+  return out
+}
+
+/** After a catch: hands on the ball out front, pull it in and tuck it away high and tight. */
+function tuck(out: BallPlan, R: number, dt: number) {
+  const u = smooth((dt - 0.06) / (TUCK - 0.06))
+  set(out, { p: R, k: 'hands' }, { p: R, k: 'carry' }, u)
+  grip(out, R, 'sides', 1 - u)
   return out
 }
 

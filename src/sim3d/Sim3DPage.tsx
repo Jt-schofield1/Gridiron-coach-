@@ -179,13 +179,15 @@ function ScoreBug({ play, opp, t, result }: { play: Play; opp: Play; t: number; 
 function Timeline({ sim, t, onScrub }: { sim: SimResult; t: number; onScrub: (t: number) => void }) {
   const span = sim.tEnd - sim.tStart
   const pct = (v: number) => `${((v - sim.tStart) / span) * 100}%`
-  const marks = sim.events.filter((e) => ['snap', 'handoff', 'pitch', 'pass', 'catch', 'tackle', 'touchdown', 'incomplete'].includes(e.kind))
+  const broken = sim.events.some((e) => e.kind === 'breakup')
+  const marks = sim.events.filter((e) => ['snap', 'handoff', 'pitch', 'pass', 'catch', 'tackle', 'touchdown', 'incomplete', 'breakup', 'interception'].includes(e.kind) && !(broken && e.kind === 'incomplete'))
+  const label = (k: string) => k === 'touchdown' ? 'TD' : k === 'interception' ? 'INT' : k === 'breakup' ? 'Broken up' : k[0].toUpperCase() + k.slice(1)
   return (
     <div className="relative min-w-0 flex-1">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-4">
         {marks.map((e, i) => (
           <span key={i} className="absolute -translate-x-1/2 text-xs font-semibold text-muted" style={{ left: pct(e.t) }}>
-            {e.kind === 'touchdown' ? 'TD' : e.kind[0].toUpperCase() + e.kind.slice(1)}
+            {label(e.kind)}
           </span>
         ))}
       </div>
@@ -334,7 +336,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'c
     const r = sim.result
     const y = Math.round(r.yards)
     if (r.kind === 'touchdown') return 'Touchdown'
-    if (r.kind === 'incomplete') return 'Incomplete'
+    if (r.kind === 'interception') return 'Intercepted'
+    if (r.kind === 'incomplete') return sim.events.some((e) => e.kind === 'breakup') ? 'Pass broken up' : 'Incomplete'
     if (r.kind === 'out') return `Out of bounds, ${y >= 0 ? '+' : ''}${y}`
     if (r.kind === 'tackle') return `Tackle, ${y >= 0 ? '+' : ''}${y} yds`
     return null

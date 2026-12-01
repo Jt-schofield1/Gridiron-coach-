@@ -111,3 +111,64 @@ describe('hands on the ball', () => {
     expect(bad).toEqual([])
   }, 120_000) // simulates and bakes every library play (like fidelity.test.ts); CI runners are ~4x slower
 })
+
+describe('hands on the ball: pitches, catches, breakups', () => {
+  const runCov = (id: string, coverage: string) => {
+    const o = stamp(offenseById(id)!, 'o')
+    return simulate(o, stamp(buildDefense({ ...DEF, coverage }, o), 'd'))
+  }
+  const plansOf = (sim: SimResult) => timeline(sim)
+  const near = (plans: { t: number; p: BallPlan }[], t: number) => plans.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).p
+
+  it('toss: two hands swing it out, it flies into the back\'s hands, he tucks it', () => {
+    const sim = run('off:i-right:Toss:R')
+    const { xs, plans } = plansOf(sim)
+    const p = xs.find((x) => x.kind === 'pitch')!
+    expect(p.done).toBe(true)
+    const wind = near(plans, p.t0 - 0.05)
+    expect(wind.to).toMatchObject({ p: p.a, k: 'toss', o: p.b })
+    expect(wind.grips.find((g) => g.p === p.a)?.style).toBe('sides')
+    const air = near(plans, (p.t0 + p.t1) / 2)
+    expect(air.gunFlight).toBe(true)
+    expect(air.to).toEqual({ p: p.b, k: 'hands', o: undefined })
+    // the back's hands are set for it just before it gets there, on his catch spot
+    const late = near(plans, p.t1 - 0.04).grips.find((g) => g.p === p.b)!
+    expect(late.w).toBeGreaterThan(0.8)
+    expect(late.at).toEqual({ p: p.b, k: 'hands' })
+    expect(near(plans, p.t1 + 0.2).to).toEqual({ p: p.b, k: 'carry', o: undefined })
+  })
+
+  it('a caught pass ends in the receiver\'s hands, then the tuck', () => {
+    const sim = run('off:gun-doubles:Four Verts:R')
+    const { xs, plans } = plansOf(sim)
+    const c = xs.find((x) => x.kind === 'pass')!
+    expect(c.done).toBe(true)
+    const pre = near(plans, c.t1 - 0.05)
+    expect(pre.gunFlight).toBe(true)
+    expect(pre.to.k).toBe('hands')
+    expect(pre.grips.find((g) => g.p === c.b)?.w ?? 0).toBeGreaterThan(0.9)
+    expect(near(plans, c.t1 + 0.3).to.k).toBe('carry')
+  })
+
+  it('a broken-up pass: the defender\'s hand goes through the ball, the receiver\'s hands are up', () => {
+    const sim = runCov('off:gun-doubles:Dagger:R', 'c3s')
+    const { xs, plans } = plansOf(sim)
+    const bu = xs.find((x) => x.kind === 'breakup')!
+    expect(bu).toBeTruthy()
+    expect(sim.players[bu.a].team).toBe('D')
+    expect(xs.find((x) => x.kind === 'pass')!.done).toBe(false)
+    const at = near(plans, bu.t1 - 0.03)
+    expect(at.grips.find((g) => g.p === bu.a)?.style).toBe('swat')
+    expect(at.grips.find((g) => g.p === bu.a)!.w).toBeGreaterThan(0.8)
+    expect(at.grips.find((g) => g.p === bu.b)?.at?.k).toBe('hands')
+  })
+
+  it('an interception goes into the defender\'s hands', () => {
+    const sim = runCov('off:gun-trey-rt:Smash:R', 'c2m')
+    const { xs, plans } = plansOf(sim)
+    const c = xs.find((x) => x.kind === 'pass')!
+    expect(c.done).toBe(true)
+    expect(sim.players[c.b].team).toBe('D')
+    expect(near(plans, c.t1 - 0.05).to).toEqual({ p: c.b, k: 'hands', o: undefined })
+  })
+})

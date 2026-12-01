@@ -88,3 +88,65 @@ test('under-center snap, handoff mesh and blocks are hands-on', async ({ page },
   await at(page, t1 + 0.1, undefined, undefined)
   await shot('5-default-camera')
 })
+
+/** first time from t0 on when `who` holds the ball (sim holder channel) */
+async function heldBy(page: Page, who: number, t0: number) {
+  return page.evaluate(({ who, t0 }) => {
+    const s = (window as never as { __sim3d: { current: { sim: { ball: Float32Array; tStart: number; dt: number; frameCount: number } } } }).__sim3d.current.sim
+    for (let f = Math.max(0, Math.round((t0 - s.tStart) / s.dt)); f < s.frameCount; f++) if (s.ball[f * 5 + 3] === who) return s.tStart + f * s.dt
+    return NaN
+  }, { who, t0 })
+}
+
+test('toss, catch, pass breakup and interception: the ball goes hand to hand', async ({ page }, info) => {
+  test.setTimeout(300_000)
+  const shot = (name: string) => page.screenshot({ path: `docs/screenshots/sim-v3-${info.project.name}-${name}.png` })
+  const hands = async (i: number) => { const m = await measure(page, [[i, 'handL'], [i, 'handR']]); return { m, near: m.ball ? Math.min(d(m.pts[0], m.ball), d(m.pts[1], m.ball)) : 99, both: m.ball ? Math.max(d(m.pts[0], m.ball), d(m.pts[1], m.ball)) : 99 } }
+
+  // toss: the QB pitches it with both hands, the back catches it in his hands
+  await open(page, 'off:i-right:Toss:R')
+  let { ev } = await events(page)
+  const pitch = ev.find((e) => e.kind === 'pitch')!
+  const caught = await heldBy(page, pitch.b, pitch.t)
+  await at(page, pitch.t - 0.03, { pos: [3, -15, 3], look: [1.5, -3, 0.8] }, [pitch.a, pitch.b])
+  let h = await hands(pitch.a)
+  expect(h.both).toBeLessThan(0.3) // both of the QB's hands on it as he lets it go
+  await shot('6-toss-release')
+  await at(page, caught - 0.02, { pos: [3, -15, 3], look: [2.5, -4, 0.8] }, [pitch.a, pitch.b])
+  h = await hands(pitch.b)
+  expect(h.both).toBeLessThan(0.3)
+  await shot('7-toss-catch')
+
+  // a deep ball caught in the hands
+  await open(page, 'off:gun-doubles:Four Verts:R')
+  ;({ ev } = await events(page))
+  const c = ev.find((e) => e.kind === 'catch')!
+  await at(page, c.t - 0.02, { pos: [19, 16, 1.8], look: [11.2, 15.5, 1.3] }, [c.a])
+  h = await hands(c.a)
+  expect(h.both).toBeLessThan(0.3)
+  await shot('8-catch')
+
+  // Dagger into Cover 3: the strong safety gets a hand on it
+  await page.goto(`/lab/sim3d.html?paused=1&lib=${encodeURIComponent('off:gun-doubles:Dagger:R')}&def=43-over:c3s:none`)
+  await page.waitForFunction(() => (window as never as { __sim3d?: { current?: { three?: unknown } } }).__sim3d?.current?.three, null, { timeout: 120_000 })
+  await page.addStyleTag({ content: '.absolute:not(:has(canvas)){display:none!important}' })
+  ;({ ev } = await events(page))
+  const bu = ev.find((e) => e.kind === 'breakup')!
+  expect(bu).toBeTruthy()
+  await at(page, bu.t - 0.03, { pos: [19, 9, 2.2], look: [13.3, 14, 1.1] }, [bu.a, bu.b])
+  h = await hands(bu.a)
+  expect(h.near).toBeLessThan(0.3) // his hand is at the ball
+  await shot('9-breakup')
+
+  // Smash into 2-Man: the safety undercuts it and picks it off
+  await page.goto(`/lab/sim3d.html?paused=1&lib=${encodeURIComponent('off:gun-trey-rt:Smash:R')}&def=43-over:c2m:none`)
+  await page.waitForFunction(() => (window as never as { __sim3d?: { current?: { three?: unknown } } }).__sim3d?.current?.three, null, { timeout: 120_000 })
+  await page.addStyleTag({ content: '.absolute:not(:has(canvas)){display:none!important}' })
+  ;({ ev } = await events(page))
+  const pick = ev.find((e) => e.kind === 'interception')!
+  expect(pick).toBeTruthy()
+  await at(page, pick.t - 0.02, { pos: [22, 9, 2.2], look: [15.8, 15.3, 1.1] }, [pick.a, pick.b])
+  h = await hands(pick.a)
+  expect(h.both).toBeLessThan(0.3)
+  await shot('10-interception')
+})

@@ -78,7 +78,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
   const S = STRIDE
   const passes = sim.events.filter((e) => e.kind === 'pass')
   const handoffs = sim.events.filter((e) => e.kind === 'handoff' || e.kind === 'pitch')
-  const catches = sim.events.filter((e) => e.kind === 'catch' || e.kind === 'incomplete')
+  const catches = sim.events.filter((e) => e.kind === 'catch' || e.kind === 'incomplete' || e.kind === 'interception')
   const tackle = sim.tackle
   const snapEx = findExchanges(sim).find((x) => x.kind === 'snap')
   const at = (f: number, i: number, k: number) => fr[(f * n + i) * S + k]

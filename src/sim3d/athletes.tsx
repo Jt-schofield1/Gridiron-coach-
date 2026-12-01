@@ -31,7 +31,7 @@ import { BONES, BONE_KEYS, mirrorPose, poseToLocal, readRest, type BoneKey, type
 import { CH, NCH, STANCE_IDS, bakeAnimTracks, readTrack } from './rig/animTrack'
 import { bodyBulk, bodyScale } from './rig/gait'
 import { rotateWorld, twoBoneIK } from './rig/ik'
-import { blockWeight, findBlocks, findExchanges, newPlan, planAt, type Anchor, type BallPlan, type Grip } from './rig/hands'
+import { blockWeight, findBlocks, findExchanges, newPlan, planAt, smooth, type Anchor, type BallPlan, type Grip } from './rig/hands'
 import { REGION, bodyRegions, buildGear } from './rig/gear'
 
 const M2Y = 1 / 0.9144 // the rig is modelled in metres, the world is in yards
@@ -442,7 +442,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
 
   // ---- hands on the ball
   const H = useMemo(() => ({
-    pA: new THREE.Vector3(), pB: new THREE.Vector3(), qA: new THREE.Quaternion(), qB: new THREE.Quaternion(),
+    pA: new THREE.Vector3(), pB: new THREE.Vector3(), pC: new THREE.Vector3(), qA: new THREE.Quaternion(), qB: new THREE.Quaternion(),
     fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), v: new THREE.Vector3(), v2: new THREE.Vector3(),
     c: new THREE.Vector3(), q: new THREE.Quaternion(), contact: new THREE.Vector3(), wrist: new THREE.Vector3(), pole: new THREE.Vector3(),
     sh: new THREE.Vector3(), pd: new THREE.Vector3(), hy: new THREE.Vector3(), m: new THREE.Matrix4(), m3: new THREE.Matrix4(), s: new THREE.Vector3(),
@@ -503,6 +503,24 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       case 'carry':
         rig[a.p].ball.decompose(p, q, H.s)
         break
+      case 'toss': {
+        // both arms extended low toward the back: in front of the belt, swung out to his side
+        B.spine1.getWorldPosition(p)
+        const o = a.o !== undefined ? players[a.o].root.position : null
+        H.v.copy(H.fwd)
+        if (o) { H.v.subVectors(o, P.root.position); H.v.y = 0; if (H.v.lengthSq() > 1e-6) H.v.normalize(); else H.v.copy(H.fwd) }
+        // never behind his own hips: blend toward his front
+        if (H.v.dot(H.fwd) < 0.2) H.v.addScaledVector(H.fwd, 0.2 - H.v.dot(H.fwd)).normalize()
+        p.addScaledVector(H.v, 0.42 * S).addScaledVector(H.up, -0.08 * S)
+        orient(H.v, H.up, q) // nose toward the back
+        break
+      }
+      case 'hands':
+        // catching: hands out in front of the face mask, thumbs / pinkies together
+        B.spine3.getWorldPosition(p)
+        p.addScaledVector(H.fwd, 0.38 * S).addScaledVector(H.up, 0.1 * S)
+        orient(H.v.copy(H.fwd).addScaledVector(H.up, 0.3), H.up, q)
+        break
     }
   }
   /** Drive one arm's wrist so the palm lands on `contact`, elbow toward `poleDir`. */
@@ -560,6 +578,15 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         pole.copy(H.right).multiplyScalar(-0.5).addScaledVector(H.up, -1).addScaledVector(H.fwd, -0.6).normalize()
         reach(g.p, 'L', H.contact, pole, w)
         break
+      case 'swat': {
+        // the hand nearer the ball punches through it (palm at the ball, elbow out and down)
+        H.v.subVectors(c, P.root.position)
+        const side: 'L' | 'R' = H.v.dot(H.right) >= 0 ? 'R' : 'L'
+        const sg = side === 'R' ? 1 : -1
+        pole.copy(H.right).multiplyScalar(sg).addScaledVector(H.up, -0.7).normalize()
+        reach(g.p, side, c, pole, w)
+        break
+      }
       case 'clamp': {
         // inside hand on top (the side the ball came from), outside hand under it
         const top: 'L' | 'R' = pocketSide[g.p] < 0 ? 'R' : 'L'
@@ -615,6 +642,16 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         const land = sampleBall(sim, pl.tLand, H.b2)
         const now = sampleBall(sim, t, H.b)
         p.set(now.x, now.z, -now.y).addScaledVector(H.v.set(H.pB.x - land.x, H.pB.y - land.z, H.pB.z + land.y), pl.u)
+        if (pl.from.k !== 'flight') {
+          // released from a body anchor (pitch): start exactly in the hands, hand over to the flight early
+          anchor(pl.from, t, H.pC, H.qB)
+          const st = sampleBall(sim, pl.tFrom, H.b2)
+          const k = 1 - smooth(Math.min(1, (t - pl.tFrom) / Math.max(0.05, (pl.tLand - pl.tFrom) * 0.6)))
+          p.addScaledVector(H.v.set(H.pC.x - st.x, H.pC.y - st.z, H.pC.z + st.y), k)
+          anchor(pl.to, t, H.pB, H.qB)
+        }
+        // the last stretch: settle exactly into the hands (the sim's homing ball can still be closing fast)
+        p.lerp(H.pB, smooth((pl.u - 0.75) / 0.25))
         const nx = sampleBall(sim, t + 0.03, H.b2)
         H.v.set(nx.x - now.x, nx.z - now.z, -(nx.y - now.y))
         if (H.v.lengthSq() > 1e-8) q.setFromUnitVectors(H.z.set(0, 0, 1), H.v.normalize()).multiply(H.q.setFromAxisAngle(H.z.set(0, 0, 1), now.spin))
