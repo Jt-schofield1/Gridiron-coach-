@@ -1,5 +1,5 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2, X } from 'lucide-react'
+import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2 } from 'lucide-react'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { db, uid } from '../data/db'
@@ -10,6 +10,8 @@ import { WRISTBAND_PRESETS, assignCallNumbers, paginate } from './layout'
 import type { Play, Side } from './model'
 import { PlayDiagram } from './PlayDiagram'
 import { PlayEditor } from './PlayEditor'
+import { LibraryBrowser } from './LibraryBrowser'
+import { Sheet } from './Sheet'
 import { useRole } from '../sync/useRole'
 import { SIDE_LABEL, writableSides } from '../sync/roles'
 import {
@@ -32,6 +34,9 @@ export default function PlaybookPage() {
   const nav = useNavigate()
   const loc = useLocation()
   const openId = params.get('play')
+  // ?library=O|D shows the built-in library in place of the list (Back returns to the list).
+  const libParam = params.get('library')
+  const library = libParam === 'O' || libParam === 'D' ? libParam : null
   // The editor owns its copy while open, so it gets one snapshot per id (later Dexie echoes are ignored).
   // `fresh` covers a just-created play that the live query hasn't returned yet.
   const [fresh, setFresh] = useState<Play | null>(null)
@@ -49,6 +54,12 @@ export default function PlaybookPage() {
     } else {
       setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
     }
+  }
+  const openLibrary = (s: 'O' | 'D') => setParams((q) => { const n = new URLSearchParams(q); n.set('library', s); return n }, { state: { libraryFromList: true } })
+  const setLibrarySide = (s: 'O' | 'D') => setParams((q) => { const n = new URLSearchParams(q); n.set('library', s); return n }, { replace: true, state: loc.state })
+  const closeLibrary = () => {
+    if ((loc.state as { libraryFromList?: boolean } | null)?.libraryFromList) nav(-1)
+    else setParams((q) => { const n = new URLSearchParams(q); n.delete('library'); return n }, { replace: true })
   }
   // A ?play= that doesn't exist (deleted elsewhere, stale link) falls back to the list.
   const missing = !!openId && !!plays && !editing
@@ -98,11 +109,13 @@ export default function PlaybookPage() {
 
   return (
     <>
-      <Wipe k={editing?.id ?? 'book'} />
+      <Wipe k={editing?.id ?? (library ? 'library' : 'book')} />
       {editing ? (
         <PlayEditor key={editing.id} play={editing} onClose={() => setEditing(null)}
           readOnly={!can('play', editing.side)} readOnlyReason={readOnlyReason(editing.side)}
           onDelete={can('play', editing.side) ? () => { const p = plays?.find((x) => x.id === editing.id) ?? editing; void remove(p) } : undefined} />
+      ) : library ? (
+        <LibraryBrowser side={library} onSide={setLibrarySide} plays={plays ?? []} onClose={closeLibrary} onOpen={setEditing} />
       ) : (
         <div className="min-h-full bg-bg text-ink" data-testid="playbook">
           <div className="mx-auto max-w-6xl px-5 pb-24 pt-6 md:px-10 md:pt-10">
@@ -116,6 +129,7 @@ export default function PlaybookPage() {
                   {plays && list.length !== plays.length && <span>({list.length} shown)</span>}
                 </p>
               </div>
+              <Button variant="line" onClick={() => openLibrary(filter.side === 'D' ? 'D' : sides.length === 1 && sides[0] === 'D' ? 'D' : 'O')} data-testid="open-library"><BookOpen className="size-5" />Library</Button>
               <Button variant="line" onClick={() => setSheet('export')} disabled={!list.length}><Download className="size-5" />Export</Button>
               {sides.length > 0 && <Slab onClick={() => setSheet('new')} data-testid="new-play"><Plus className="size-5" />New play</Slab>}
             </div>
@@ -147,7 +161,7 @@ export default function PlaybookPage() {
 
             {/* plays */}
             {plays && plays.length === 0 ? (
-              <Empty onNew={sides.length ? () => setSheet('new') : undefined} onSeed={sides.length === 3 ? seed : undefined} />
+              <Empty onNew={sides.length ? () => setSheet('new') : undefined} onSeed={sides.length === 3 ? seed : undefined} onLibrary={() => openLibrary(sides[0] === 'D' ? 'D' : 'O')} />
             ) : (
               <LayoutGroup>
                 <HashRule className="mt-6" />
@@ -269,7 +283,7 @@ function MenuItem({ children, icon, onClick, danger }: { children: ReactNode; ic
   )
 }
 
-function Empty({ onNew, onSeed }: { onNew?: () => void; onSeed?: () => void }) {
+function Empty({ onNew, onSeed, onLibrary }: { onNew?: () => void; onSeed?: () => void; onLibrary: () => void }) {
   return (
     <motion.div layout className="cut mt-10 border-t-4 border-primary bg-surface px-8 py-10">
       <svg viewBox="0 0 120 60" className="h-20 text-muted" aria-hidden="true">
@@ -283,34 +297,13 @@ function Empty({ onNew, onSeed }: { onNew?: () => void; onSeed?: () => void }) {
         <p className="mt-2 max-w-md text-muted">Start from a formation, drag routes and blocks with a finger or Apple Pencil, then print wristbands.</p>
         <div className="mt-6 flex flex-wrap items-center gap-4">
           <Slab onClick={onNew}><Plus className="size-5" />New play</Slab>
-          {onSeed && <Button variant="line" onClick={onSeed}>Add starter plays</Button>}
+          <Button variant="line" onClick={onLibrary}><BookOpen className="size-5" />Browse the library</Button>
+          {onSeed && <Button variant="ghost" onClick={onSeed}>Add starter plays</Button>}
         </div>
       </> : <>
         <h2 className="font-display mt-4 text-5xl">No plays yet</h2>
         <p className="mt-2 max-w-md text-muted">Plays your coaches draw show up here.</p>
       </>}
-    </motion.div>
-  )
-}
-
-function Sheet({ title, onClose, children, wide, footer }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
-  }, [onClose])
-  return (
-    <motion.div className="fixed inset-0 z-40 flex items-end justify-center sm:items-center sm:p-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-      <button type="button" aria-label="Close" className="absolute inset-0 cursor-default bg-ink/45" onClick={onClose} />
-      <motion.div role="dialog" aria-modal="true" aria-label={title} initial={{ y: 48 }} animate={{ y: 0 }} exit={{ y: 48 }} transition={spring}
-        className={`cut relative flex max-h-[92vh] w-full flex-col overflow-hidden border-t-4 border-primary bg-surface shadow-2xl ${wide ? 'sm:max-w-4xl' : 'sm:max-w-xl'}`}>
-        <div className="flex items-center justify-between px-6 pb-2 pt-5">
-          <h2 className="font-display text-4xl">{title}</h2>
-          <button type="button" aria-label="Close" onClick={onClose} className="mr-4 grid size-11 place-items-center hover:bg-surface-2"><X className="size-5" /></button>
-        </div>
-        <div className="overflow-y-auto px-6 pb-6 pt-2">{children}</div>
-        {footer && <div className="flex justify-end border-t border-line px-6 py-4">{footer}</div>}
-      </motion.div>
     </motion.div>
   )
 }
