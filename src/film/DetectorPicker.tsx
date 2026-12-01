@@ -50,7 +50,7 @@ export default function DetectorPicker() {
         </p>
         {slowHere && (
           <p className="inline-flex items-center gap-1.5 font-semibold text-secondary-text" role="note">
-            <TriangleAlert className="size-4 shrink-0" aria-hidden />{caps?.mobile ? 'On a tablet this model runs hot and slow; Fast is recommended.' : 'Without WebGPU this model is several times slower than Fast.'}
+            <TriangleAlert className="size-4 shrink-0" aria-hidden />{caps?.mobile ? 'On a tablet this model runs hot and slow; Fast is recommended.' : 'Without WebGPU this model takes about twice as long as Fast.'}
           </p>
         )}
       </div>

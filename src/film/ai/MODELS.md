@@ -24,7 +24,8 @@ excluded by project rule: Ultralytics/YOLO weights (AGPL) and anything non-comme
 `recommendTier()` in `models.ts`, from `probeDevice()`:
 
 - iPad / phone (including iPadOS, which reports a Mac user agent with touch): **Fast**, even with
-  Safari 26 WebGPU: the bigger models are thermally limited there and the gain is small.
+  Safari 26 WebGPU: tablets throttle under the sustained load of a full-game breakdown, and the
+  bigger models cost about twice as much per frame.
 - No WebGPU adapter (WASM fallback): **Fast**.
 - Laptop/desktop with WebGPU, at least 4 cores and (where reported) 8 GB: **Balanced**.
 - **Accurate** is never automatic; a coach can pick it in the film room.
