@@ -3,11 +3,12 @@
  * Pure functions: no React, no Dexie. Tested in analysis.test.ts.
  */
 import type { Play } from '../playbook/model'
-import { FieldCalibration, HASH_FROM_CENTER, landmark, type Landmark } from './ai/homography'
+import { FieldCalibration, HASH_FROM_CENTER, landmark, toPlayCoords, type Landmark } from './ai/homography'
 import { toFieldTracks, type AnalysisResult, type SegmentResult } from './ai/pipeline'
 import { reconstructPlay } from './ai/reconstruct'
 import { bucketOf, type TaggedPlay } from './ai/tendencies'
 import type { FieldPoint } from './ai/types'
+import { inferAlignment, inferMotion } from './scout/infer'
 import { hashFromBall, PLAYTYPE_LABEL, yardLineFromBall, type Calibration, type Film, type FilmPlay, type Suggestion } from './model'
 
 // ------------------------------------------------------------------ calibration
@@ -126,13 +127,26 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace'>, cal: Calibrat
     frameSize: play.trace.frameSize,
   }
   try {
-    const rec = reconstructPlay(toFieldTracks(seg, fc), {
+    const tracks = toFieldTracks(seg, fc)
+    const rec = reconstructPlay(tracks, {
       snapTime: play.segment.snapTime,
       endTime: play.segment.end,
       playbook: playbook.filter((p) => !p.tags.includes('from-film')),
     })
     const f = rec.formations[0]
     const d = rec.fronts[0]
+    // Pre-snap reads: from the offense's spots at the snap and its tracks before it.
+    const offense = rec.offense.players.filter((p) => p.team === 'O')
+    const center = offense.find((p) => p.id === 'C')?.at
+    const align = inferAlignment(offense.map((p) => p.at), center)
+    const cx = center?.x ?? 0
+    const motion = inferMotion(
+      tracks.filter((t) => t.team === rec.offenseTeam).map((t) => t.pts.map((s) => {
+        const v = toPlayCoords(s.p, rec.ball, rec.attack)
+        return { t: s.t, p: { x: v.x - cx, y: v.y } }
+      })),
+      play.segment.snapTime,
+    )
     return {
       formation: f ? { name: f.name, confidence: f.confidence, fit: f.fit } : undefined,
       alternatives: rec.formations.slice(1, 4).map((m) => ({ name: m.name, confidence: m.confidence })),
@@ -140,6 +154,10 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace'>, cal: Calibrat
       playType: { type: rec.runPass.type, confidence: rec.runPass.confidence },
       hash: hashFromBall(rec.ball.x, rec.attack, HASH_FROM_CENTER[cal.hashSpec]),
       yardLine: yardLineFromBall(rec.ball.y, rec.attack),
+      personnel: align.personnel,
+      strength: align.strength,
+      backfield: align.backfield,
+      motion: motion ?? undefined,
       warnings: rec.warnings,
       play: rec.offense,
     }

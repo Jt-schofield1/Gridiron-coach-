@@ -34,7 +34,7 @@ export default defineConfig({
         // App shell + code offline. Never precache video or AI models (too big). Detector models are
         // stored by the app itself in Cache Storage (src/film/ai/modelStore.ts) with download progress,
         // size checks and a remove button, so the service worker leaves them alone (no second copy).
-        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,woff2,glb}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
         // Sign-in pages need the network anyway, and must come from the server so they are NOT

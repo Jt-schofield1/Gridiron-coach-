@@ -15,11 +15,22 @@ import {
 } from './model'
 import Telestrator, { type Tool } from './Telestrator'
 import { Stepper, Suggest, TagRow, Toast } from './ui'
+import {
+  BACKFIELD_LABEL, BACKFIELD_SHORT, BACKFIELDS, CONCEPT_LABEL, CONCEPT_TYPE, FIELD_ZONE_LABEL, MOTION_LABEL, MOTIONS, PASS_CONCEPTS, PERSONNEL, RUN_CONCEPTS, fieldZone,
+  type Backfield, type Concept, type MotionKind, type Personnel, type Side,
+} from './scout/vocab'
+
+/** Play list narrowed by the scouting report ("show me the plays behind this tell"). */
+export interface ReviewFilter { label: string; total: number; clear: () => void }
+
+/** Laptop tagging keys. Shown under the tag panel on devices with a fine pointer. */
+const TYPE_KEYS: Record<string, PlayKind> = { r: 'run', p: 'pass', s: 'screen', o: 'rpo' }
+const DIR_KEYS: Record<string, 'L' | 'M' | 'R'> = { z: 'L', x: 'M', c: 'R' }
 
 const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 
-export default function Review({ film, plays, url, onCalibrate }: { film: Film; plays: FilmPlay[]; url: string; onCalibrate: () => void }) {
-  const [idx, setIdx] = useState(0)
+export default function Review({ film, plays, url, onCalibrate, startAt, filter }: { film: Film; plays: FilmPlay[]; url: string; onCalibrate: () => void; startAt?: string | null; filter?: ReviewFilter }) {
+  const [idx, setIdx] = useState(() => Math.max(0, plays.findIndex((p) => p.id === startAt)))
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [rate, setRate] = useState<'1' | '0.5'>('1')
@@ -37,8 +48,8 @@ export default function Review({ film, plays, url, onCalibrate }: { film: Film; 
 
   const select = useCallback((i: number, autoplay = true) => {
     const n = Math.max(0, Math.min(plays.length - 1, i))
-    // Carry down & distance forward from the previous play the coach tagged.
-    if (n === idx + 1 && !plays[n].tags.down) {
+    // Carry down & distance forward from the previous play the coach tagged (not across a filtered list).
+    if (!filter && n === idx + 1 && !plays[n].tags.down) {
       const s = nextSituation(plays[idx].tags)
       if (s) void patch(plays[n], s)
     }
@@ -49,7 +60,7 @@ export default function Review({ film, plays, url, onCalibrate }: { film: Film; 
       v.currentTime = plays[n].segment.start
       if (autoplay) void v.play().catch(() => undefined)
     }
-  }, [idx, plays, patch])
+  }, [idx, plays, patch, filter])
 
   // Initial frame: first play's start, paused.
   useEffect(() => {
@@ -86,6 +97,9 @@ export default function Review({ film, plays, url, onCalibrate }: { film: Film; 
       else if (k === 'k') select(idx + 1)
       else if (k === ' ') { e.preventDefault(); toggle() }
       else if (['1', '2', '3', '4'].includes(k)) void patch(play, { down: Number(k) as 1 | 2 | 3 | 4 })
+      else if (k in TYPE_KEYS) void patch(play, { playType: TYPE_KEYS[k] })
+      else if (k in DIR_KEYS) void patch(play, { direction: DIR_KEYS[k] })
+      else if (k === 'n') void patch(play, { motion: 'none', motionTo: undefined })
       else if (k === 'escape') setDraw(false)
       else return
     }
@@ -162,7 +176,7 @@ export default function Review({ film, plays, url, onCalibrate }: { film: Film; 
 
         {/* play list: under the video on iPad */}
         <div className="max-h-80 overflow-y-auto border-b border-line bg-surface lg:hidden" aria-label="Plays">
-          <PlayList plays={plays} idx={idx} select={select} compact />
+          <PlayList plays={plays} idx={idx} select={select} compact filter={filter} />
         </div>
 
         <TagPanel key={play.id} film={film} play={play} patch={(t) => patch(play, t)} onCalibrate={onCalibrate} onSave={saveToPlaybook} />
@@ -170,16 +184,22 @@ export default function Review({ film, plays, url, onCalibrate }: { film: Film; 
 
       {/* play list: beside the video on laptop */}
       <aside className="hidden overflow-y-auto border-l border-line bg-surface lg:block" aria-label="Plays" data-testid="play-list">
-        <PlayList plays={plays} idx={idx} select={select} />
+        <PlayList plays={plays} idx={idx} select={select} filter={filter} />
       </aside>
       <Toast toast={toast} onDone={() => setToast(null)} />
     </div>
   )
 }
 
-function PlayList({ plays, idx, select, compact }: { plays: FilmPlay[]; idx: number; select: (i: number) => void; compact?: boolean }) {
+function PlayList({ plays, idx, select, compact, filter }: { plays: FilmPlay[]; idx: number; select: (i: number) => void; compact?: boolean; filter?: ReviewFilter }) {
   return (
     <>
+      {filter && (
+        <div className="flex items-center gap-3 border-b border-line bg-primary-soft px-4 py-2 text-on-primary-soft" data-testid="review-filter">
+          <span className="min-w-0 flex-1 text-sm"><b className="font-semibold">{plays.length} of {filter.total} plays</b> behind the tell: {filter.label}</span>
+          <Button variant="ghost" onClick={filter.clear} className="shrink-0 text-on-primary-soft">Show all</Button>
+        </div>
+      )}
       <div className="sticky top-0 z-10 flex items-baseline gap-2 border-b border-line bg-surface px-4 py-3">
         <span className="font-display text-3xl">Plays</span>
         <span className="font-jersey text-xl text-muted">{plays.filter((p) => isTagged(p.tags)).length}/{plays.length}</span>
@@ -212,6 +232,7 @@ function PlayRow({ play, active, onClick, testId }: { play: FilmPlay; active: bo
             {hash && <span className={t.hash ? '' : 'text-muted'}>{hash} hash</span>}
             {formation && <span className={`flex items-center gap-1 ${t.formation ? 'font-semibold' : 'text-muted'}`}>{!t.formation && <Sparkles className="size-3" aria-label="suggested" />}{formation}</span>}
             {type && <span className={t.playType ? 'font-semibold' : 'text-muted'}>{type}</span>}
+            {t.concept && <span>{CONCEPT_LABEL[t.concept]}</span>}
           </span>
         </span>
         <span className="text-right">
@@ -222,6 +243,8 @@ function PlayRow({ play, active, onClick, testId }: { play: FilmPlay; active: bo
     </li>
   )
 }
+
+const pctSure = (c: number) => `${Math.round(c * 100)}% confidence`
 
 const DOWNS = [{ id: '1', label: '1st' }, { id: '2', label: '2nd' }, { id: '3', label: '3rd' }, { id: '4', label: '4th' }] as const
 const TYPES: PlayKind[] = ['run', 'pass', 'rpo', 'screen', 'kick', 'other']
@@ -236,6 +259,8 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
   const own = (t.yardLine ?? 25) <= 50
   const yardShown = t.yardLine === undefined ? undefined : own ? t.yardLine : 100 - t.yardLine
   const setYard = (n: number | undefined, side: 'own' | 'opp') => patch({ yardLine: n === undefined ? undefined : side === 'own' ? Math.max(1, Math.min(50, n)) : 100 - Math.max(1, Math.min(49, n)) })
+  // A concept implies the play type: fill it when the coach hasn't set one, so one tap does both.
+  const setConcept = (c: Concept) => patch(t.playType ? { concept: c } : { concept: c, playType: CONCEPT_TYPE[c] })
   const commitFormation = () => { const v = formation.trim(); if (v !== (t.formation ?? '')) patch({ formation: v || undefined }) }
 
   return (
@@ -273,6 +298,13 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
       <TagRow label="Field position" aside={s?.yardLine !== undefined && <Suggest value={fieldPosLabel(s.yardLine)!} confirmed={t.yardLine === s.yardLine} onAccept={() => patch({ yardLine: s.yardLine })} testId="suggest-yard" />}>
         <Segmented label="Side of the field" value={own ? 'own' : 'opp'} options={[{ id: 'own', label: 'Own' }, { id: 'opp', label: 'Opp' }]} onChange={(side) => setYard(yardShown ?? 25, side)} />
         <Stepper label="Yard line" value={yardShown} min={1} max={50} onChange={(v) => setYard(v, own ? 'own' : 'opp')} />
+        {fieldZone(t.yardLine) && <span className="font-semibold text-muted" data-testid="field-zone">{FIELD_ZONE_LABEL[fieldZone(t.yardLine)!]}</span>}
+      </TagRow>
+      <TagRow label="Personnel" aside={s?.personnel && (
+        <Suggest value={`${s.personnel.code} personnel`} detail={`${pctSure(s.personnel.confidence)}, ${s.personnel.detail}`} confirmed={t.personnel === s.personnel.code}
+          onAccept={() => patch({ personnel: s.personnel!.code })} testId="suggest-personnel" />
+      )}>
+        <Segmented label="Personnel" value={(t.personnel ?? '') as Personnel} options={PERSONNEL.map((k) => ({ id: k, label: k }))} onChange={(k) => patch({ personnel: k })} />
       </TagRow>
       <TagRow label="Formation" aside={s?.formation && (
         <Suggest value={s.formation.name} detail={`${confidenceWord(s.formation.fit)}, ${Math.round(s.formation.fit * 100)}% fit`} confirmed={t.formation === s.formation.name}
@@ -283,11 +315,40 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
           className="min-h-11 w-full max-w-sm border-0 border-b-2 border-line bg-transparent px-0.5 text-lg outline-none focus:border-primary-ui" />
         <datalist id={`formations-${play.id}`}>{formationNames.map((f) => <option key={f} value={f} />)}</datalist>
       </TagRow>
+      <TagRow label="Backfield" aside={s?.backfield && (
+        <Suggest value={BACKFIELD_LABEL[s.backfield.set]} detail={pctSure(s.backfield.confidence)} confirmed={t.backfield === s.backfield.set}
+          onAccept={() => patch({ backfield: s.backfield!.set })} testId="suggest-backfield" />
+      )}>
+        <Segmented label="Backfield" value={(t.backfield ?? '') as Backfield} options={BACKFIELDS.map((k) => ({ id: k, label: BACKFIELD_SHORT[k] }))} onChange={(k) => patch({ backfield: k })} />
+      </TagRow>
+      <TagRow label="Strength" aside={s?.strength && (
+        <Suggest value={s.strength.side === 'L' ? 'Left' : 'Right'} detail={pctSure(s.strength.confidence)} confirmed={t.strength === s.strength.side}
+          onAccept={() => patch({ strength: s.strength!.side })} testId="suggest-strength" />
+      )}>
+        <Segmented label="Strength" value={(t.strength ?? '') as Side} options={[{ id: 'L', label: 'Left' }, { id: 'R', label: 'Right' }]} onChange={(k) => patch({ strength: k })} />
+      </TagRow>
+      <TagRow label="Motion" aside={s?.motion && (
+        <Suggest value={`${MOTION_LABEL[s.motion.kind]}${s.motion.to ? ` to the ${s.motion.to === 'L' ? 'left' : 'right'}` : ''}`} detail={`${pctSure(s.motion.confidence)}, ${s.motion.detail}`}
+          confirmed={t.motion === s.motion.kind && (s.motion.kind === 'none' || t.motionTo === s.motion.to)}
+          onAccept={() => patch({ motion: s.motion!.kind, motionTo: s.motion!.kind === 'none' ? undefined : s.motion!.to })} testId="suggest-motion" />
+      )}>
+        <Segmented label="Motion" value={(t.motion ?? '') as MotionKind} options={MOTIONS.map((k) => ({ id: k, label: MOTION_LABEL[k] }))}
+          onChange={(k) => patch(k === 'none' ? { motion: k, motionTo: undefined } : { motion: k })} />
+        {t.motion && t.motion !== 'none' && (
+          <Segmented label="Motion heading" value={(t.motionTo ?? '') as Side} options={[{ id: 'L', label: 'To left' }, { id: 'R', label: 'To right' }]} onChange={(k) => patch({ motionTo: k })} />
+        )}
+      </TagRow>
       <TagRow label="Play type" aside={s?.playType && (
         <Suggest value={PLAYTYPE_LABEL[s.playType.type]} detail={`${Math.round(50 + s.playType.confidence * 50)}% sure`} confirmed={t.playType === s.playType.type}
           onAccept={() => patch({ playType: s.playType!.type })} testId="suggest-type" />
       )}>
         <Segmented label="Play type" value={(t.playType ?? '') as PlayKind} options={TYPES.map((k) => ({ id: k, label: PLAYTYPE_LABEL[k] }))} onChange={(k) => patch({ playType: k })} />
+      </TagRow>
+      <TagRow label="Concept">
+        <div className="flex flex-col gap-1">
+          <Segmented label="Run concept" value={(t.concept ?? '') as Concept} options={RUN_CONCEPTS.map((k) => ({ id: k, label: CONCEPT_LABEL[k] }))} onChange={(k) => setConcept(k)} />
+          <Segmented label="Pass concept" value={(t.concept ?? '') as Concept} options={PASS_CONCEPTS.map((k) => ({ id: k, label: CONCEPT_LABEL[k] }))} onChange={(k) => setConcept(k)} />
+        </div>
       </TagRow>
       <TagRow label="Direction">
         <Segmented label="Direction" value={(t.direction ?? '') as 'L'} options={[{ id: 'L', label: 'Left' }, { id: 'M', label: 'Middle' }, { id: 'R', label: 'Right' }]} onChange={(d) => patch({ direction: d })} />
@@ -305,6 +366,10 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
           {playbook.filter((p) => !p.tags.includes('from-film')).map((p) => <option key={p.id} value={p.id}>{p.callNumber ? `${p.callNumber}  ` : ''}{p.name}</option>)}
         </select>
       </TagRow>
+
+      <p className="mt-3 hidden text-sm text-muted pointer-fine:block" data-testid="tag-keys">
+        Keys: 1 to 4 set the down, R run, P pass, S screen, O RPO, Z X C direction left, middle, right, N no motion, J and K change plays.
+      </p>
 
       {/* reconstruction */}
       <div className="mt-8 grid gap-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">

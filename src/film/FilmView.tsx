@@ -1,7 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, BarChart3, Check, Cpu, Crosshair, FileWarning, RotateCcw, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { db } from '../data/db'
 import { Button, FieldProgress, Slab, spring } from '../ui/kit'
 import { megabytes, TIERS } from './ai/models'
@@ -36,8 +36,14 @@ function useVideoUrl(film: Film) {
   return { ...state, retry: () => setAttempt((a) => a + 1) }
 }
 
-export default function FilmView({ film, calibrating, go }: { film: Film; calibrating: boolean; go: Go }) {
-  const plays = useLiveQuery(() => db.filmPlays.where('[filmId+index]').between([film.id, -Infinity], [film.id, Infinity]).toArray(), [film.id])
+/** Opened from the scouting report: start on a play, and optionally show only the plays behind a tell. */
+export interface FilmFocus { play: string | null; only: string[] | null; label: string | null }
+
+export default function FilmView({ film, calibrating, go, focus }: { film: Film; calibrating: boolean; go: Go; focus?: FilmFocus }) {
+  const allPlays = useLiveQuery(() => db.filmPlays.where('[filmId+index]').between([film.id, -Infinity], [film.id, Infinity]).toArray(), [film.id])
+  const only = focus?.only?.length ? focus.only : null
+  const shown = useMemo(() => (allPlays && only ? allPlays.filter((p) => only.includes(p.id)) : allPlays), [allPlays, only])
+  const plays = shown && shown.length ? shown : allPlays
   const runner = useRunner()
   const running = runner.filmId === film.id && runner.stage !== null
   const failed = runner.filmId === film.id && runner.error
@@ -55,7 +61,7 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
   }
 
   if (calibrating && video.url) {
-    return <Calibrate film={film} url={video.url} snapTimes={(plays ?? []).map((p) => p.segment.snapTime)} onDone={() => go({ film: film.id })} />
+    return <Calibrate film={film} url={video.url} snapTimes={(allPlays ?? []).map((p) => p.segment.snapTime)} onDone={() => go({ film: film.id })} />
   }
 
   return (
@@ -98,7 +104,8 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
         ) : plays === undefined ? null : plays.length === 0 ? (
           <Start film={film} error={failed ? runner.error : null} canCalibrate={!!video.url} onCalibrate={() => go({ film: film.id, view: 'calibrate' })} onRun={() => void runner.run(film)} />
         ) : video.url ? (
-          <Review film={film} plays={plays} url={video.url} onCalibrate={() => go({ film: film.id, view: 'calibrate' })} />
+          <Review key={only ? only.join(',') : 'all'} film={film} plays={plays} url={video.url} onCalibrate={() => go({ film: film.id, view: 'calibrate' })} startAt={focus?.play}
+            filter={only && plays !== allPlays ? { label: focus?.label ?? 'scouting report', total: allPlays!.length, clear: () => go({ film: film.id, play: focus?.play ?? null }) } : undefined} />
         ) : null}
       </div>
 
@@ -117,7 +124,7 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
           <Sheet title="Delete this film?" onClose={() => setConfirmDelete(false)} footer={
             <><Button onClick={() => setConfirmDelete(false)}>Keep it</Button><Button variant="line" onClick={del}><Trash2 className="size-5" />Delete film and tags</Button></>
           }>
-            <p className="text-muted">Removes {filmTitle(film)}, its {plays?.length ?? 0} plays and every tag and drawing. {film.media.kind === 'handle' ? 'The video file on your computer is not touched.' : 'The copy stored in this browser is deleted.'} Plays already saved to the playbook stay there.</p>
+            <p className="text-muted">Removes {filmTitle(film)}, its {allPlays?.length ?? 0} plays and every tag and drawing. {film.media.kind === 'handle' ? 'The video file on your computer is not touched.' : 'The copy stored in this browser is deleted.'} Plays already saved to the playbook stay there.</p>
           </Sheet>
         )}
       </AnimatePresence>

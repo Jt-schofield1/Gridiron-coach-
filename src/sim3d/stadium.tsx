@@ -491,7 +491,7 @@ export function Sky() {
 
 // ------------------------------------------------------------------ assembled stadium
 
-export function Stadium({ colors, teamName = 'Gridiron', fontReady }: { colors: TeamColors; teamName?: string; fontReady: boolean }) {
+export function Stadium({ colors, teamName = 'Gridiron', fontReady, crowd = true }: { colors: TeamColors; teamName?: string; fontReady: boolean; crowd?: boolean }) {
   const grassA = useMemo(() => new THREE.Color(0.048, 0.16, 0.032), [])
   const grassB = useMemo(() => new THREE.Color(0.062, 0.2, 0.042), [])
   const lines = useMemo(() => buildLines(FIELD.hash), [])
@@ -531,7 +531,7 @@ export function Stadium({ colors, teamName = 'Gridiron', fontReady }: { colors: 
       <Goalpost z={-60} dir={-1} padColor={colors.raw1} />
       <Goalpost z={60} dir={1} padColor={colors.raw1} />
       <mesh geometry={stands.standsGeom} material={standMat} receiveShadow />
-      <Crowd people={stands.people} geom={stands.personGeom} />
+      {crowd && <Crowd people={stands.people} geom={stands.personGeom} />}
       <PressBox color={colors.raw1} />
       <Scoreboard c1={colors.raw1} c2={colors.raw2} fontReady={fontReady} />
       <LightTowers />
