@@ -10,10 +10,14 @@
  * Coordinates are the play model's: yards relative to the ball at the snap,
  * x lateral (+ = offense's right), y downfield for the offense.
  */
-import type { Action, Play, PlayPlayer, Vec } from '../playbook/model'
+import type { Action, DefRule, Play, PlayPlayer, Vec } from '../playbook/model'
 import { FIELD, defaultSpeed } from '../playbook/model'
 import { starterPlays } from '../playbook/formations'
+import { analyzeFormation, emol, gapX, sideSign, type FormationInfo, type Hash } from '../playbook/library/analyze'
+import { alignDefenders } from '../playbook/library/defense'
 import { buildPoly, cornerSpeedCap, sampleAt, tangentAt, wrapAngle, type Poly } from './path'
+import { assignBlocks, type BlockAssign } from './blocking'
+import { banjo, manGoal, zoneGoal, type CovCtx, type Rcv } from './coverage'
 
 export const DT = 1 / 60
 export const HALF_W = FIELD.width / 2
@@ -69,6 +73,14 @@ export interface SimResult {
   /** where the ball ended up (y relative to LOS) */
   result: { kind: 'tackle' | 'touchdown' | 'out' | 'incomplete' | 'time'; yards: number }
   los: number
+  /** blocking assignments resolved at the snap (player indices) */
+  blocks: BlockAssign[]
+  /** what the defense read: run or pass key, and when the key was confirmed */
+  read: { run: boolean; passRevealT: number }
+  /** option / read plays: what the QB did */
+  option?: { kind: 'give' | 'keep' | 'pitch'; t: number; read: number }
+  /** formation analysis the defensive rules were aligned against */
+  formation?: FormationInfo
 }
 
 export interface SimOptions {
@@ -76,7 +88,16 @@ export interface SimOptions {
   los?: number
   /** hard stop, seconds after the snap (default 9) */
   maxTime?: number
+  /** ball on the left / middle / right hash (defensive alignment uses it) */
+  hash?: Hash
 }
+
+/** Top speed (yd/s) the no-teleport limiter allows for a position. */
+export const maxSpeedFor = (pos: string, top: number) => Math.max(top, defaultSpeed(pos)) * 1.2
+
+/** Blocks whose path is footwork only: the rule engine moves the blocker. */
+const RULE_MOVED = ['zone', 'reach', 'down', 'drive', 'cut', 'combo', 'double', 'pass']
+const RUN_BLOCKS = ['zone', 'reach', 'down', 'drive', 'cut', 'combo', 'double', 'pull', 'trap', 'kick', 'lead', 'arc', 'wham']
 
 // ---------------------------------------------------------------- helpers
 
@@ -171,6 +192,19 @@ interface Agent {
   motionPre: boolean
   carryOut: Vec | null
   burst: boolean
+  // ---- rule engine
+  rule?: DefRule
+  blk?: BlockAssign
+  /** combo / double: the defender this blocker helps on without being the engaged one */
+  assist: number
+  downUntil: number
+  laneX: number | null
+  laneDone: boolean
+  prev: Vec
+  engagedAt: number
+  /** contact direction (defender -> blocker) for the engaged pair */
+  contact: Vec | null
+  start: Vec
 }
 
 interface BallState {
@@ -255,7 +289,13 @@ function predict(a: Agent, dt: number): Vec {
 // ---------------------------------------------------------------- main
 
 export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = {}): SimResult {
-  const { offense, defense } = pairPlays(play, opposing)
+  const pair = pairPlays(play, opposing)
+  const offense = pair.offense
+  const hash = opts.hash ?? 'M'
+  const ruleDefense = pair.defense.players.some((p) => p.rule)
+  const formation = ruleDefense ? analyzeFormation(offense.players, hash) : undefined
+  // rule defenses re-align against the offense they actually face (the coach can turn that off)
+  const defense: Play = ruleDefense && pair.defense.call?.autoAlign !== false ? { ...pair.defense, players: alignDefenders(formation!, pair.defense.players) } : pair.defense
   const los = opts.los ?? 30
   const maxTime = opts.maxTime ?? 9
   const goalY = 100 - los
@@ -276,7 +316,8 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   const agents: Agent[] = raw.map((pl, i) => {
     const top = pl.actions.find((a) => a.speed)?.speed ?? defaultSpeed(pl.pos)
     const big = ['LT', 'LG', 'C', 'RG', 'RT', 'T', 'G', 'DT', 'NT', 'DE'].includes(pl.pos.toUpperCase())
-    const queue = [...pl.actions]
+    // rule defenders: the drawn actions are the diagram; the rules move them
+    const queue = (pl.team === 'D' && pl.rule ? [] : [...pl.actions])
       .map((a, k) => ({ a, k, t: actionStart(a, top, pl.at) }))
       .sort((x, y) => x.t - y.t || x.k - y.k)
       .map((x) => ({ ...x.a, t0: x.t }))
@@ -287,10 +328,12 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       p: { ...pl.at }, v: { x: 0, y: 0 }, heading: pl.team === 'O' ? 0 : Math.PI, phase: hash01(pl.id + 'ph'),
       mode: 'stance', queue, act: null, poly: null, s: 0, sp: 0, pathSpeed: top, backpedal: false,
       engaged: -1, shedAt: 0, blockCooldown: 0, react: 0.18 + 0.3 * hash01(players[i].key + 'react'), down: false,
-      manTarget: man ? findIdx('O', man.target) : -1,
-      zoneSpot: zone && zone.path.length ? { ...zone.path[zone.path.length - 1] } : null,
+      manTarget: man && !pl.rule ? findIdx('O', man.target) : -1,
+      zoneSpot: zone && zone.path.length && !pl.rule ? { ...zone.path[zone.path.length - 1] } : null,
       isOL: OL_IDS.includes(pl.id.toUpperCase()) || OL_IDS.includes(pl.pos.toUpperCase()),
       motionPre: false, carryOut: null, burst: false,
+      rule: pl.team === 'D' ? pl.rule : undefined, assist: -1, downUntil: -1, laneX: null, laneDone: false, prev: { ...pl.at },
+      engagedAt: 0, contact: null, start: { ...pl.at },
     }
   })
 
@@ -336,13 +379,17 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     let speed = act.speed ?? a.top
     if (act.kind === 'motion') speed *= 0.75
     if (act.kind === 'zone') speed *= 0.88
-    if (act.kind === 'block') speed *= 0.8
+    // pullers, kick-out and lead blockers run full speed to their landmark; everybody else blocks under control
+    if (act.kind === 'block' && !['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(act.block ?? '')) speed *= 0.8
     if (act.kind === 'pass' || act.kind === 'handoff') speed = Math.min(speed, 6)
     a.pathSpeed = speed
+    // rule-driven blocks: the path is footwork for the diagram; the blocking rules move him
+    if (act.kind === 'block' && act.block && RULE_MOVED.includes(act.block)) a.poly = null
     a.mode = a.poly && a.poly.length > 0.05 ? 'path' : 'free'
     // backpedal: zone drops and pass sets move backwards while facing the line
     const dir = a.poly ? tangentAt(a.poly, 0) : { x: 0, y: 0 }
-    a.backpedal = (act.kind === 'zone' && dir.y > 0.3 && a.team === 'D') || (act.kind === 'block' && a.team === 'O' && dir.y < -0.3) ||
+    const moving = ['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(act.block ?? '')
+    a.backpedal = (act.kind === 'zone' && dir.y > 0.3 && a.team === 'D') || (act.kind === 'block' && a.team === 'O' && !moving && (dir.y < -0.3 || act.block === 'pass')) ||
       (act.kind === 'pass' && a.team === 'O' && dir.y < -0.5)
     a.motionPre = act.kind === 'motion'
     if (act.kind === 'motion') events.push({ t: act.t0 ?? 0, kind: 'motion', a: a.i })
@@ -413,6 +460,26 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     return arrive(a, a.p, 0)
   }
 
+  const ruleEngageTarget = (b: Agent, t: number): number => {
+    if (t < b.downUntil) return -1
+    const B = b.blk!
+    const ti = B.second >= 0 && t >= (B.climbAt ?? 0.75) ? B.second : B.target
+    if (ti >= 0) {
+      const d = agents[ti]
+      const reach = ['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(B.kind) ? 1.45 : 1.15
+      if (d.engaged < 0 && !d.down && t >= d.downUntil && dist(d.p, b.p) < reach) return ti
+    }
+    // take whoever shows: a free defender running into you when your man is not there
+    for (const d of agents) {
+      if (d.team !== 'D' || d.engaged >= 0 || d.down || t < d.downUntil) continue
+      // ... but never one a teammate's rule is coming for (the trapped / kicked-out / wrapped defender)
+      if (agents.some((o) => o !== b && o.blk && (o.blk.target === d.i || o.blk.second === d.i))) continue
+      if (dist(d.p, b.p) < 0.85 && (ti < 0 || dist(agents[ti].p, b.p) > 2.5)) return d.i
+    }
+    return -1
+  }
+  const ruleDefDesireSafe = (d: Agent, t: number) => (d.rule ? ruleDefDesire(d, t) : freeDefenderDesire(d, t))
+
   const findBlockTarget = (a: Agent, radius: number): number => {
     let best = -1
     let bestScore = Infinity
@@ -428,13 +495,337 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     return best
   }
 
+  // ---------------------------------------------------------------- rule engine (library plays)
+  let snapDone = false
+  const blocks: BlockAssign[] = []
+  let recs: Rcv[] = []
+  let info: FormationInfo | undefined
+  let runKey = isRunPlay
+  let passRevealT = Infinity
+  let fakeEnd = -1
+  let readDef = -1
+  let pitchKey = -1
+  let option: SimResult['option']
+  let banjoMap = new Map<number, number>()
+  let banjoDone = false
+  const manOf = new Map<number, number>()
+  const ballStartX = { v: 0 }
+  const qbA = () => (qb >= 0 ? agents[qb] : null)
+
+  const onSnap = () => {
+    snapDone = true
+    const offAt = agents.filter((a) => a.team === 'O').map((a) => ({ id: a.pl.id, pos: a.pl.pos, at: { ...a.p } }))
+    info = analyzeFormation(offAt, hash)
+    // eligible receivers numbered from the outside in, per side (backs after the receivers)
+    recs = []
+    for (const s of [-1, 1]) info.rec[s].forEach((r, k) => { const i = findIdx('O', r.id); if (i >= 0) recs.push({ i, p: agents[i].p, v: agents[i].v, side: s, n: k + 1, start: { ...agents[i].p } }) })
+    for (const b of info.backs) {
+      const i = findIdx('O', b.id)
+      const s = Math.sign(b.at.x - info.center.x) || 1
+      if (i >= 0) recs.push({ i, p: agents[i].p, v: agents[i].v, side: s, n: 9, start: { ...agents[i].p } })
+    }
+    // blocking rules
+    const blockers = agents.filter((a) => a.team === 'O' && a.act?.kind === 'block' && a.act.block)
+    if (blockers.length) {
+      const res = assignBlocks(
+        blockers.map((a) => ({ i: a.i, id: a.pl.id, p: { ...a.p }, act: a.act!, isOL: a.isOL })),
+        agents.filter((a) => a.team === 'D').map((a) => ({ i: a.i, id: a.pl.id, p: { ...a.p } })),
+      )
+      for (const b of res.values()) { agents[b.i].blk = b; blocks.push({ ...b }) }
+      const runBlocks = blockers.filter((a) => a.isOL && RUN_BLOCKS.includes(a.act!.block!)).length
+      const passBlocks = blockers.filter((a) => a.isOL && a.act!.block === 'pass').length
+      runKey = runBlocks > passBlocks
+    }
+    // man coverage targets by rule (#1 / #2 / #3 / back to a side)
+    for (const a of agents) {
+      const j = a.rule?.job
+      if (!j || j.kind !== 'man' || !info) continue
+      const s = sideSign(info, j.side)
+      const r = j.n === 'back' ? recs.find((x) => x.n === 9) : recs.find((x) => x.side === s && x.n === j.n)
+      if (r) manOf.set(a.i, r.i)
+    }
+    // QB fakes and option keys
+    const q = qbA()
+    if (q) {
+      const hf = q.act?.kind === 'handoff' ? q.act : q.queue.find((x) => x.kind === 'handoff')
+      if (hf?.fake) {
+        const poly = buildPoly(q.p, hf.path, hf.style)
+        fakeEnd = poly.length / 5 + 0.35
+      }
+      const runAct = q.act?.kind === 'run' ? q.act : null
+      const blocked = new Set(blocks.map((b) => b.target))
+      if (hf?.fake === 'read') {
+        // the read: the end man on the line on the back side, left unblocked
+        const tgt = agents[findIdx('O', hf.target)]
+        const end = tgt?.act?.path[tgt.act.path.length - 1] ?? { x: 1, y: 0 }
+        const back = -(Math.sign(end.x - info.center.x) || 1)
+        readDef = unblockedEnd(back, blocked)
+      }
+      if (runAct?.fake === 'pitch') {
+        const end = runAct.path[runAct.path.length - 1]
+        pitchKey = unblockedEnd(Math.sign(end.x - info.center.x) || 1, blocked)
+      }
+    }
+    ballStartX.v = 0
+  }
+
+  /** The outermost unblocked defender on the line to a side. */
+  const unblockedEnd = (s: number, blocked: Set<number>) => {
+    let best = -1, bx = -Infinity
+    for (const d of agents) {
+      if (d.team !== 'D' || blocked.has(d.i) || d.p.y > 3) continue
+      const x = (d.p.x - (info?.center.x ?? 0)) * s
+      if (x > 1.5 && x < 12 && x > bx) { bx = x; best = d.i }
+    }
+    return best
+  }
+
+  /** Has the defense confirmed pass (ball thrown, or the QB kept it past the fake)? */
+  const passShown = (t: number) => {
+    if (t >= passRevealT) return true
+    const q = qbA()
+    const holder = holderAgent()
+    if (ball.mode === 'flight' && ball.kind === 'pass') passRevealT = Math.min(passRevealT, t)
+    else if (!runKey && t > 0.3) passRevealT = Math.min(passRevealT, t)
+    else if (q && holder === q && t > Math.max(fakeEnd, 0.9) + 0.4 && !(q.act?.kind === 'run') && revealT === Infinity) passRevealT = Math.min(passRevealT, t)
+    return t >= passRevealT
+  }
+
+  const covCtx = (t: number): CovCtx => ({
+    t, fc: info?.fieldCenterX ?? 0, centerX: info?.center.x ?? 0,
+    emol: (s) => (info ? emol(info, s).x : s * 4.4), recs,
+  })
+
+  /** Pursuit that keeps the leverage the rule gives (approach from the fit side, force stays outside). */
+  const pursueLev = (a: Agent, c: Agent, fitX: number | null) => {
+    const T = interceptTime(sub(c.p, a.p), c.v, a.top)
+    const aim = add(c.p, mul(c.v, T))
+    const d = dist(a.p, c.p)
+    if (fitX !== null && d > 2.5) aim.x += clamp(fitX - c.p.x, -1, 1) * 0.8
+    a.burst = d < 4
+    return mul(norm(sub(aim, a.p)), a.top * (a.burst ? 1.15 : 1))
+  }
+
+  /** Where a run fit puts the defender now (the gap moves with the flow of the ball). */
+  const fitPoint = (a: Agent, t: number): Vec | null => {
+    const r = a.rule
+    if (!r || !info) return null
+    const s = sideSign(info, r.fit.side)
+    const h = holderAgent()
+    const flow = h && t > 0 ? clamp(h.p.x - ballStartX.v, -8, 8) : 0
+    switch (r.fit.gap) {
+      case 'A': case 'B': case 'C': case 'D':
+        return { x: gapX(info, r.fit.gap, s) + flow * (a.pl.pos.match(/^(DE|DT|NT)$/) ? 0.4 : 0.7), y: a.pl.pos.match(/^(DE|DT|NT)$/) ? -0.4 : 1.2 }
+      case 'force': return { x: emol(info, s).x + s * 3 + flow * 0.3, y: 2.0 }
+      case 'alley': return { x: emol(info, s).x + s * 0.5 + flow * 0.6, y: 4.5 }
+      case 'cutback': return { x: a.start.x * 0.6 + flow * 0.5, y: Math.max(6, a.start.y - 1) }
+      case 'deep': return { x: info.fieldCenterX + flow * 0.6, y: 9 }
+    }
+  }
+
+  const ruleDefDesire = (a: Agent, t: number): Vec => {
+    const r = a.rule!
+    const j = r.job
+    const readT = j.kind === 'rush' || j.kind === 'blitz' ? 0.1 : j.kind === 'man' ? 0.12 + a.react * 0.3
+      : (j.kind === 'zone' && ['deep3', 'deepMid', 'half', 'quarter', 'quarterSafety'].includes(j.zone) ? 0.55 : 0.35) + a.react * 0.5
+    a.backpedal = false
+    // ball in the air: break on it if it is in your area
+    if (ball.mode === 'flight' && ball.kind === 'pass' && t > ball.t0 + a.react && dist(a.p, ball.aim) < 12) {
+      return dist(a.p, ball.aim) > 1.5 ? seek(a, ball.aim) : arrive(a, ball.aim, a.top, 1.5)
+    }
+    const car = carrierIdx(t)
+    const c = car >= 0 ? agents[car] : null
+    const pass = passShown(t)
+    const fp = fitPoint(a, t)
+    // ball carrier identified (handoff, keep, catch): pursue with leverage
+    if (c && t > revealT + a.react * 0.6) {
+      // gap fitter with the ball coming at his gap: fill downhill and meet the ball at the line
+      const gapFit = ['A', 'B', 'C', 'D'].includes(r.fit.gap) && a.p.y > 0.8
+      if (fp && gapFit && c.p.y < 0.5 && c.p.y > -2.6 && Math.abs(c.p.x - fp.x) < 4.5 && dist(a.p, c.p) > 1.8) {
+        const lev = clamp(fp.x - c.p.x, -0.8, 0.8) * 0.5
+        return seek(a, { x: c.p.x + c.v.x * 0.3 + lev, y: Math.max(0.2, c.p.y + 0.8) }, a.top)
+      }
+      if (!fp || dist(a.p, c.p) < (gapFit ? 2.5 : 5) || c.p.y > 0 || r.fit.gap === 'deep' || r.fit.gap === 'cutback') return pursueLev(a, c, fp?.x ?? null)
+      return arrive(a, fp, a.top * 0.95, 1.2)
+    }
+    const q = qbA()
+    switch (j.kind) {
+      case 'rush': {
+        if (!info) return { x: 0, y: 0 }
+        const s = sideSign(info, j.side)
+        let gx = gapX(info, j.gap, s)
+        if (j.stunt && t > j.stunt.delay) gx = gapX(info, j.stunt.gap, sideSign(info, j.stunt.side))
+        const atGap = { x: gx, y: -0.6 }
+        if (!pass && runKey && fp && t < 2.5 && !j.stunt) {
+          // run read: attack the run-fit gap a yard into the backfield and flow with the ball
+          return arrive(a, { x: fp.x, y: Math.min(fp.y, -0.4) }, a.top * 0.85, 0.8)
+        }
+        if (a.p.y > 0.2 || (j.stunt && t > j.stunt.delay && Math.abs(a.p.x - gx) > 0.8)) return seek(a, atGap, a.top * 0.9)
+        if (q) {
+          const cx = j.contain ? q.p.x + s * 1.2 : q.p.x
+          const tgt = j.contain && (a.p.x - q.p.x) * s < 0.8 ? { x: cx, y: Math.max(q.p.y, a.p.y - 2) } : { x: cx, y: q.p.y }
+          return seek(a, tgt, a.top)
+        }
+        return { x: 0, y: 0 }
+      }
+      case 'blitz': {
+        if (!info || t < (j.delay ?? 0)) return arrive(a, a.p, 0)
+        const gx = gapX(info, j.gap, sideSign(info, j.side))
+        if (a.p.y > -0.3) return seek(a, { x: gx, y: -1 }, a.top)
+        const h = holderAgent()
+        return h ? pursue(a, h) : seek(a, { x: gx, y: -5 })
+      }
+      default: {
+        if (t < readT) {
+          // read step: backers shuffle in place, deep players slow-pedal
+          if (j.kind === 'zone' && ['deep3', 'deepMid', 'half', 'quarter', 'quarterSafety', 'tampa'].includes(j.zone)) { a.backpedal = true; return { x: 0, y: 1.2 } }
+          return arrive(a, a.p, 0)
+        }
+        if (!pass && runKey && fp && !(j.kind === 'man' && (j.n === 1 || j.tech === 'press'))) {
+          // run read: fit your gap / force / alley
+          const deepGuy = r.fit.gap === 'deep' || r.fit.gap === 'cutback'
+          if (deepGuy && t < 1.2) { a.backpedal = true; return { x: 0, y: 1 } }
+          return arrive(a, fp, a.top * (deepGuy ? 0.7 : 0.95), 1)
+        }
+        if (j.kind === 'spy' && q) return arrive(a, { x: q.p.x, y: 5 }, a.top * 0.8, 1)
+        if (j.kind === 'man') {
+          if (!banjoDone && t > 0.7) {
+            banjoDone = true
+            const pairs = [...manOf.entries()].map(([def, ri]) => ({ def, defStartX: agents[def].start.x, rec: recs.find((x) => x.i === ri)! })).filter((x) => x.rec)
+            banjoMap = banjo(pairs)
+          }
+          const ri = banjoMap.get(a.i) ?? manOf.get(a.i)
+          const rc = ri !== undefined ? recs.find((x) => x.i === ri) : undefined
+          if (!rc) return arrive(a, { x: info?.center.x ?? 0, y: 8 }, a.top * 0.6)
+          rc.p = agents[rc.i].p; rc.v = agents[rc.i].v
+          if (agents[rc.i].act?.kind === 'block') return arrive(a, { x: rc.p.x, y: rc.p.y + 2 }, a.top * 0.5) // he stayed in to block: hang
+          const g = manGoal(rc, a.p, j.tech, t)
+          a.burst = dist(a.p, g.to) > 1.5 && t > 0.5 // close the cushion
+          const v = arrive(a, g.to, a.top * (a.burst ? 1.12 : 1), 0.8)
+          a.backpedal = v.y > 0.5 && t < 1.4 && j.tech !== 'trail'
+          return v
+        }
+        if (j.kind === 'zone' && info) {
+          for (const x of recs) { x.p = agents[x.i].p; x.v = agents[x.i].v }
+          const s = j.side === 'M' || !j.side ? info.strength : sideSign(info, j.side)
+          const g = zoneGoal(j.zone, j.zone === 'hookCurl' && j.side === 'M' ? 0 : s, a.p, covCtx(t))
+          const v = arrive(a, g.to, a.top * g.speed, 1.2)
+          a.backpedal = v.y > 0.8 && Math.abs(v.x) < v.y * 1.5 && len(v) < a.top * 0.8
+          return v
+        }
+        return arrive(a, a.p, 0)
+      }
+    }
+  }
+
+  /** Blocker movement by rule: get to the fit point on the target (leverage by block kind). */
+  const blockerDesire = (a: Agent, t: number): Vec => {
+    const B = a.blk!
+    a.assist = -1
+    let ti = B.target
+    if (B.second >= 0 && t >= (B.climbAt ?? 0.75)) { ti = B.second; a.assist = -1 }
+    const ps = B.ps
+    if (B.kind === 'pass') {
+      // pass pro: stay between your rusher and the QB; re-target rushers in your zone (stunts, blitzes)
+      const q = qbA()
+      const home = { x: a.start.x + Math.sign(a.start.x) * (Math.abs(a.start.x) > 3.5 ? 1.0 : 0.3), y: a.start.y - (Math.abs(a.start.x) > 3.5 ? 2.2 : 1.5) }
+      const zoneW = a.isOL ? 1.5 : 4
+      const cur = ti >= 0 ? agents[ti] : null
+      const curOk = cur && !cur.down && (cur.engaged < 0 || cur.engaged === a.i) && Math.abs(cur.p.x - a.start.x) < zoneW + 1.5 && cur.p.y < 4
+      if (!curOk) {
+        let best = -1, bd = Infinity
+        for (const d of agents) {
+          if (d.team !== 'D' || d.down || (d.engaged >= 0 && d.engaged !== a.i)) continue
+          if (agents.some((o) => o !== a && o.blk && o.blk.kind === 'pass' && o.blk.target === d.i && o.engaged === d.i)) continue
+          const inZone = a.isOL ? Math.abs(d.p.x - a.start.x) < zoneW + (Math.abs(a.start.x) > 3.5 && (d.p.x - a.start.x) * Math.sign(a.start.x) > 0 ? 2.5 : 0) : Math.abs(d.p.x - (q?.p.x ?? 0)) < 6
+          if (!inZone || d.p.y > (a.isOL ? 2.5 : 1.5)) continue
+          if (t > 0.25 && d.p.y > 0.6 && d.v.y > -0.8) continue // not rushing
+          const dd = dist(d.p, a.p)
+          if (dd < bd) { bd = dd; best = d.i }
+        }
+        B.target = best
+        ti = best
+      }
+      a.backpedal = a.isOL
+      if (ti < 0 || !q) return arrive(a, home, a.top * 0.7, 0.8)
+      const d = agents[ti]
+      // only block a rusher: a down lineman who drops into coverage is passed off, set and wait
+      if (t > 0.25 && d.p.y > 0.6 && d.v.y > -0.8) { B.target = -1; return arrive(a, home, a.top * 0.7, 0.8) }
+      const spot = add(d.p, mul(norm(sub(q.p, d.p)), 0.95))
+      return arrive(a, spot, a.top * 0.9, 0.6)
+    }
+    if (ti < 0) {
+      // nobody to block yet: hold the landmark and take whoever shows
+      const end = a.act?.path[a.act.path.length - 1] ?? a.p
+      return arrive(a, end, a.top * 0.6, 1)
+    }
+    let d = agents[ti]
+    // pullers / lead / kick: if a teammate already has your man, take the next unblocked defender in front
+    if (d.engaged >= 0 && d.engaged !== a.i && ['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(B.kind)) {
+      let best = -1, bd = 5
+      for (const o of agents) {
+        if (o.team !== 'D' || o.engaged >= 0 || o.down || o.p.y < a.p.y - 0.5) continue
+        if (agents.some((x) => x !== a && x.blk && (x.blk.target === o.i || x.blk.second === o.i) && x.engaged < 0)) continue
+        const dd = dist(o.p, a.p)
+        if (dd < bd) { bd = dd; best = o.i }
+      }
+      if (best < 0) return mul(norm({ x: B.ps * 0.3, y: 1 }), a.top * 0.8) // nobody left: climb through the hole
+      B.target = ti = best
+      d = agents[ti]
+    }
+    // combo / double: help on the down lineman hip to hip with the engaged partner
+    if (d.engaged >= 0 && d.engaged !== a.i && B.target === ti && ti !== B.second) {
+      const mate = agents[d.engaged]
+      const side = Math.sign(a.start.x - mate.start.x) || ps
+      const spot = { x: d.p.x + side * 0.55, y: d.p.y - 0.75 }
+      if (dist(a.p, spot) < 0.6) a.assist = ti
+      return arrive(a, spot, a.top * 0.9, 0.6)
+    }
+    const k = B.kind
+    const lev = k === 'kick' || k === 'trap' || (k === 'pull' && B.finish === 'kick') || k === 'arc' ? -ps * 0.5 : k === 'zone' || k === 'reach' || k === 'down' || k === 'combo' ? ps * 0.45 : 0
+    // a defender running to the ball: get in his path (between him and the ball carrier)
+    const car = carrierIdx(t)
+    if (car >= 0 && len(d.v) > 2.5 && t > revealT) {
+      const c = agents[car]
+      const cut = add(d.p, mul(norm(sub(c.p, d.p)), Math.min(1.0, dist(c.p, d.p) * 0.5)))
+      return arrive(a, add(cut, mul(d.v, 0.2)), a.top, 0.4)
+    }
+    const fit = { x: d.p.x + lev, y: d.p.y - 0.75 }
+    const T = interceptTime(sub(fit, a.p), d.v, a.top, 0.8)
+    return arrive(a, add(fit, mul(d.v, T)), a.top * 0.95, 0.5)
+  }
+
+  /** Run-lane read for the ball carrier as he reaches the line: stay on the track or bounce / cut back. */
+  const readLane = (a: Agent) => {
+    a.laneDone = true
+    const tg = a.poly ? tangentAt(a.poly, Math.min(a.s, a.poly.length)) : { x: 0, y: 1 }
+    const x0 = a.p.x + (tg.y > 0.2 ? (tg.x / tg.y) * (1.5 - a.p.y) : 0)
+    const lanes = [0, -1.6, 1.6, -3.2, 3.2, -4.8, 4.8].map((o) => x0 + o)
+    const score = (x: number) => {
+      let m = 6
+      for (const d of agents) {
+        if (d.team !== 'D' || d.down) continue
+        const dd = Math.hypot(d.p.x - x, (d.p.y - 1.5) * 0.8)
+        m = Math.min(m, d.mode === 'engaged' ? dd + 0.4 : dd)
+      }
+      for (const o of agents) if (o.team === 'O' && o.mode === 'engaged' && Math.abs(o.p.x - x) < 0.7 && o.p.y > -1 && o.p.y < 2.5) m = Math.min(m, 0.5)
+      return m - 0.3 * Math.abs(x - x0)
+    }
+    const s0 = score(x0)
+    let best = x0, bs = s0
+    for (const x of lanes) { const sc = score(x); if (sc > bs + 1e-9) { bs = sc; best = x } }
+    if (best !== x0 && bs > s0 + 1.0) { a.laneX = best; a.mode = 'free' }
+  }
+
   const offenseFree = (a: Agent, t: number): Vec => {
     const car = carrierIdx(t)
+    if (a.blk && a.act?.kind === 'block' && t > 0 && t >= a.blockCooldown && car !== a.i) return blockerDesire(a, t)
     const willThrow = bpi < ballPath.length && ballPath[bpi].from === a.pl.id
     if (car === a.i && willThrow) {
       // passer in the pocket: hold the launch point (small hitch step upfield)
       return arrive(a, { x: a.p.x, y: a.p.y + 0.02 }, 1)
     }
+    if (car === a.i && a.laneX !== null && a.p.y < 2.5) return mul(norm({ x: a.laneX - a.p.x, y: 2.2 }), a.top)
     if (car === a.i) {
       // ball carrier: get upfield, bend away from nearby tacklers, stay in bounds
       let des = { x: 0, y: 1.4 }
@@ -487,8 +878,40 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
       if (!preSnap && a.mode === 'stance') a.mode = 'free'
     }
+    if (!preSnap && !snapDone) onSnap()
+    for (const a of agents) a.prev = { ...a.p }
 
     // ---- ball events
+    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight' && ballPath[bpi].kind === 'handoff' && readDef >= 0 && !option) {
+      // zone read: the unblocked backside end crashes on the back = QB keeps; stays home = give
+      const q = qbA()!
+      const d = agents[readDef]
+      const rb = agents[findIdx('O', ballPath[bpi].to)]
+      const crash = (d.start.x - d.p.x) * Math.sign(d.start.x - (info?.center.x ?? 0)) > 0.6 || (rb && dist(d.p, rb.p) < 3)
+      option = { kind: crash ? 'keep' : 'give', t, read: readDef }
+      if (crash) {
+        bpi++
+        const keep = q.queue.find((x) => x.kind === 'run')
+        if (keep) { q.queue = q.queue.filter((x) => x !== keep); startAction(q, keep) }
+        revealT = Math.min(revealT, t + 0.3)
+      } else q.queue = q.queue.filter((x) => x.kind !== 'run')
+    }
+    if (!ended && pitchKey >= 0 && !option && t > 0.3) {
+      // speed option: the pitch key takes the QB = pitch; he widens / sits = QB keeps and turns up
+      const q = qbA()!
+      const key = agents[pitchKey]
+      const tail = agents.find((x) => x.team === 'O' && x !== q && x.act?.kind === 'run')
+      if (holderAgent() === q && tail) {
+        if (dist(key.p, q.p) < 2.8) {
+          option = { kind: 'pitch', t, read: pitchKey }
+          ball.mode = 'flight'; ball.kind = 'pitch'; ball.target = tail.i; ball.t0 = t; ball.from = { ...ball.pos }; ball.fromZ = ball.z
+          const T = 0.12 + dist(ball.pos, tail.p) / 12
+          ball.aim = predict(tail, T); ball.t1 = t + T; ball.homing = true
+          events.push({ t, kind: 'pitch', a: q.i, b: tail.i, at: { ...ball.pos } })
+        } else if ((q.p.x - key.p.x) * Math.sign(key.start.x || 1) > -0.5 || t > 2.2) option = { kind: 'keep', t, read: pitchKey }
+      }
+    }
+    { const q = qbA(); if (q && holderAgent() === q && q.act?.kind === 'run' && revealT === Infinity && t > 0) revealT = t + 0.25 }
     if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight') {
       const ev = ballPath[bpi++]
       const to = findIdx('O', ev.to)
@@ -565,7 +988,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     // ---- movement
     for (const a of agents) {
       if (a.mode === 'engaged') continue // handled with the pair below
-      if (ended || a.down) {
+      if (ended || a.down || t < a.downUntil) {
         steer(a, { x: 0, y: 0 }, DT)
         a.p = add(a.p, mul(a.v, DT))
         continue
@@ -586,12 +1009,31 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
           a.mode = 'free'
           if (a.act?.kind === 'motion') a.motionPre = false
         }
+        // pullers / kick-out / lead blockers come off the landmark path when their man is there
+        // (a wrapping puller first turns up through the hole, then takes the backer coming from inside)
+        if (a.blk && a.blk.target >= 0) {
+          const d = agents[a.blk.target]
+          const ahead = (d.p.x - a.p.x) * a.blk.ps > -0.5
+          const turnedUp = a.s > a.poly.length * 0.78
+          if (dist(a.p, d.p) < 3.2 && (turnedUp || (ahead && a.s > a.poly.length * 0.4))) a.mode = 'free'
+          // first color that shows: an unblocked defender crossing the puller's face in the backfield
+          if (a.mode === 'path' && ['pull', 'trap', 'kick', 'lead'].includes(a.blk.kind)) {
+            for (const o of agents) {
+              if (o.team !== 'D' || o.engaged >= 0 || o.down || o.p.y > 0.6 || o.i === a.blk.target) continue
+              if (agents.some((x) => x !== a && x.blk && (x.blk.target === o.i || x.blk.second === o.i))) continue
+              const rel = sub(o.p, a.p)
+              if (len(rel) < 1.9 && rel.x * a.blk.ps > -0.6) { a.blk.target = o.i; a.mode = 'free'; break }
+            }
+          }
+        }
+        // the ball carrier reads the hole as he gets to the line
+        if (a.act?.kind === 'run' && !a.laneDone && carrierIdx(t) === a.i && a.p.y > -2.2 && (blocks.length > 0 || ruleDefense)) readLane(a)
         continue
       }
       // free steering
-      const desired = a.team === 'D' ? freeDefenderDesire(a, t) : offenseFree(a, t)
+      const desired = a.team === 'D' ? (a.rule && t > 0 ? ruleDefDesire(a, t) : freeDefenderDesire(a, t)) : offenseFree(a, t)
       // keep facing the line while braking out of a backpedal; turn and run once moving another way
-      if (a.backpedal && len(desired) > 2.5) a.backpedal = false
+      if (a.backpedal && len(desired) > 2.5 && !a.rule && !a.blk) a.backpedal = false
       steer(a, desired, DT)
       a.p = add(a.p, mul(a.v, DT))
     }
@@ -603,26 +1045,86 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         const kind = b.act?.kind
         const blocking = kind === 'block' || (b.isOL && !b.act)
         if (!blocking) continue
-        const tgt = findBlockTarget(b, 1.15)
+        const tgt = b.blk ? ruleEngageTarget(b, t) : findBlockTarget(b, 1.15)
         if (tgt < 0) continue
         const d = agents[tgt]
         if (carrierIdx(t) === b.i) continue
+        events.push({ t, kind: 'engage', a: b.i, b: d.i })
+        if (b.blk?.kind === 'cut') {
+          // cut block: both go to the ground, the defender is out of the play for a moment
+          b.downUntil = t + 1.3
+          d.downUntil = t + 1.1
+          b.blockCooldown = t + 1.3
+          continue
+        }
         b.engaged = d.i
         d.engaged = b.i
         b.mode = 'engaged'
         d.mode = 'engaged'
-        const hold = 1.4 + 2.2 * hash01(b.key + d.key)
+        b.engagedAt = d.engagedAt = t
+        b.assist = -1
+        const h = hash01(b.key + d.key)
+        const k = b.blk?.kind
+        const hold = !b.blk ? 1.4 + 2.2 * h : k === 'pass' ? 2.6 + 1.8 * h : k === 'reach' ? 1.7 + 1.2 * h : 2.1 + 1.5 * h
         b.shedAt = d.shedAt = t + hold
-        events.push({ t, kind: 'engage', a: b.i, b: d.i })
+        b.contact = norm(sub(b.p, d.p))
+        if (b.blk && ['kick', 'trap', 'pull'].includes(k!) && d.rule?.fit.vsPull) {
+          // spill: wrong-arm the kick-out (defender ends up inside the blocker, ball bounces outside);
+          // squeeze: keep the outside arm free and close the hole (defender stays outside)
+          const ps = b.blk.ps
+          b.contact = norm({ x: (d.rule.fit.vsPull === 'spill' ? ps : -ps) * 0.8, y: -0.6 })
+        }
       }
       for (const d of agents) {
         if (d.team !== 'D' || d.mode !== 'engaged' || d.engaged < 0) continue
         const b = agents[d.engaged]
-        if (t >= d.shedAt) {
+        const assisted = agents.some((o) => o.assist === d.i && o !== b && dist(o.p, d.p) < 1.3)
+        if (assisted) d.shedAt = Math.max(d.shedAt, t + DT * 2)
+        const car = carrierIdx(t)
+        // a run defender sheds to make the tackle when the ball comes to him
+        const shedForBall = b.blk && b.blk.kind !== 'pass' && car >= 0 && t - d.engagedAt > 1.1 && dist(agents[car].p, d.p) < 1.6 && hash01(b.key + d.key + 'shed') < 0.22
+        if (t >= d.shedAt || shedForBall) {
           d.engaged = -1; b.engaged = -1
           d.mode = 'free'; b.mode = 'free'
-          b.blockCooldown = t + 0.9
+          b.blockCooldown = t + (b.blk ? 0.5 : 0.9)
+          b.contact = null
+          if (b.blk) {
+            // pick up the next threat: pass pro re-targets in its zone; run blockers take the nearest free defender
+            if (b.blk.kind === 'pass') b.blk.target = -1
+            else {
+              let best = -1, bd = 3
+              for (const o of agents) if (o.team === 'D' && o.engaged < 0 && o !== d && !o.down && dist(o.p, b.p) < bd) { bd = dist(o.p, b.p); best = o.i }
+              b.blk.target = best; b.blk.second = -1
+            }
+          }
           events.push({ t, kind: 'shed', a: b.i, b: d.i })
+          continue
+        }
+        if (b.blk) {
+          // rule blocks: drive the defender where the technique says
+          const B = b.blk
+          const ps = B.ps
+          let P: Vec
+          let sp: number
+          if (B.kind === 'pass') {
+            const q = qbA()
+            P = q ? norm(sub(q.p, d.p)) : { x: 0, y: -1 }
+            sp = 0.55
+          } else {
+            const k = B.kind
+            P = k === 'down' ? norm({ x: -ps, y: 0.35 }) : k === 'zone' || k === 'reach' || k === 'combo' || k === 'double' ? norm({ x: -ps * 0.6, y: 0.8 })
+              : k === 'kick' || k === 'trap' || k === 'arc' || (k === 'pull' && B.finish === 'kick') ? norm({ x: ps, y: 0.2 }) : { x: 0, y: 1 }
+            if (['kick', 'trap', 'pull'].includes(k) && d.rule?.fit.vsPull) P = norm({ x: -ps * 0.6, y: 0.1 }) // spill / squeeze: the pile moves inside
+            sp = 1.05 + (assisted ? 0.8 : 0)
+          }
+          const wish = ruleDefDesireSafe(d, t)
+          const pv = add(mul(P, sp), mul(wish, 0.15))
+          d.v = pv
+          d.p = add(d.p, mul(pv, DT))
+          const u = b.contact ?? { x: 0, y: -1 }
+          const contact = add(d.p, mul(u, 0.95))
+          b.v = mul(sub(contact, b.p), 1 / DT)
+          b.p = contact
           continue
         }
         // the pair moves together: the defender still tries to get to the ball, the blocker drives him
@@ -656,6 +1158,12 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
     }
     for (const a of agents) a.p.x = clamp(a.p.x, -HALF_W - 3, HALF_W + 3)
+    // no teleporting: nobody moves faster than his position allows (pre-snap motion and post-snap)
+    if (!preSnap || f > 0) for (const a of agents) {
+      const step = dist(a.p, a.prev)
+      const maxStep = (a.down ? 7 : maxSpeedFor(a.pl.pos, a.top)) * DT
+      if (step > maxStep) a.p = add(a.prev, mul(sub(a.p, a.prev), maxStep / step))
+    }
 
     // ---- ball follows its holder
     if (ball.mode === 'held' || ball.mode === 'spot') {
@@ -728,7 +1236,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       framesBuf[o + 3] = a.backpedal ? -sp : sp
       framesBuf[o + 4] = a.phase
       framesBuf[o + 5] =
-        (a.mode === 'engaged' ? FLAG.engaged : 0) | (a.down ? FLAG.down : 0) | (holderNow === a && ball.mode === 'held' && t > 0 ? FLAG.carrier : 0) |
+        (a.mode === 'engaged' || a.assist >= 0 ? FLAG.engaged : 0) | (a.down || t < a.downUntil ? FLAG.down : 0) |
+        (a.mode === 'path' && a.act?.kind === 'block' && (a.act.block === 'pull' || a.act.block === 'trap') ? FLAG.pull : 0) |
+        (a.blk?.kind === 'pass' && a.isOL && a.mode !== 'engaged' && t > 0 && t < 3.5 ? FLAG.passSet : 0) | (holderNow === a && ball.mode === 'held' && t > 0 ? FLAG.carrier : 0) |
         (a.backpedal ? FLAG.backpedal : 0) | (a.mode === 'stance' || (preSnap && a.mode !== 'path') ? FLAG.stance : 0) | (a.motionPre ? FLAG.inMotion : 0)
     }
     const bo = f * BALL_STRIDE
@@ -746,6 +1256,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     players, offense, defense, dt: DT, tStart, tEnd: tStart + (frameCount - 1) * DT, frameCount,
     frames: framesBuf.slice(0, frameCount * n * STRIDE), ball: ballBuf.slice(0, frameCount * BALL_STRIDE),
     events, tackle, result, los,
+    blocks, read: { run: runKey, passRevealT }, option, formation: info,
   }
 }
 

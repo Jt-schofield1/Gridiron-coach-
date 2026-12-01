@@ -317,7 +317,7 @@ export const PRESSURES: PressureDef[] = [
     id: 'corner', name: 'Corner blitz', blurb: 'Boundary corner comes off the edge, free safety rotates to his third', forces: 'c3s',
     apply: (m) => {
       const cb = m.get('CB_W'), fs = m.get('FS'), ss = m.get('SS')
-      if (cb) { cb.job = { kind: 'blitz', gap: 'D', side: 'W', delay: 0.05 }; cb.role = 'Corner blitz'; cb.fit = { gap: 'force', side: 'W', vsPull: 'spill' } }
+      if (cb) { cb.align = onRec('W', 1, 'in', 4, 1.5); cb.job = { kind: 'blitz', gap: 'D', side: 'W' }; cb.role = 'Corner blitz'; cb.fit = { gap: 'force', side: 'W', vsPull: 'spill' } }
       if (fs) { fs.align = deep('W', 12); fs.job = Z('deep3', 'W'); fs.role = 'Deep 1/3 (rotate)' }
       if (ss) { ss.align = deep('M', 12); ss.job = Z('deepMid'); ss.role = 'Deep middle (rotate)'; ss.fit = { gap: 'deep', side: 'S' } }
     },

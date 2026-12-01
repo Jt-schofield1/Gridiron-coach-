@@ -57,7 +57,9 @@ export function ctxFor(players: PlayPlayer[], dir: Dir): Ctx {
 // ---------------------------------------------------------------- blocking helpers
 
 function blk(q: PlayPlayer, block: BlockKind, path: Vec[], extra: Partial<Action> = {}) {
-  q.actions = [{ kind: 'block', block, path, ...extra }]
+  // pulling linemen run at their top pulling speed (a touch faster than their default)
+  const speed = (block === 'pull' || block === 'trap') && OLS.includes(q.id) ? 6 : undefined
+  q.actions = [{ kind: 'block', block, path, ...(speed ? { speed } : {}), ...extra }]
 }
 const footwork = (c: Ctx, q: PlayPlayer, kind: BlockKind): Vec[] => {
   const { x, y } = q.at
@@ -76,7 +78,7 @@ const line = (c: Ctx, q: PlayPlayer | undefined, kind: BlockKind, extra: Partial
 /** Pull path: open-hip step, flat across behind the line, then turn up at the landmark x. */
 function pullPath(c: Ctx, q: PlayPlayer, landmarkX: number, finish: 'kick' | 'wrap' | 'lead'): Vec[] {
   const { x, y } = q.at
-  const deep = y - 1.1
+  const deep = y - 0.9
   const pts = [v(x + c.ps * 0.7, deep), v(landmarkX - c.ps * 1.2, deep - 0.1)]
   if (finish === 'kick') pts.push(v(landmarkX, y + 0.2))
   else pts.push(v(landmarkX, y + 0.4), v(landmarkX + c.ps * 0.2, y + 2.8))
@@ -141,7 +143,9 @@ const OZ: Gen = (c) => {
 }
 
 function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boolean }): ReturnType<Gen> {
-  const carrier = opts.qb ? c.QB : opts.trap ? (c.up ?? c.tail) : c.tail
+  // trap hits quick: the dive back nearest the QB carries
+  const dive = [...c.f.backs].map((b) => c.get(b.id)!).sort((a, b) => Math.abs(a.at.x) - Math.abs(b.at.x) || b.at.y - a.at.y)[0]
+  const carrier = opts.qb ? c.QB : opts.trap ? dive : c.tail
   if (!carrier) return null
   // play side: down blocks. Back side: pullers.
   line(c, c.teP, 'down')
@@ -149,9 +153,10 @@ function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boole
   line(c, c.PG, 'down')
   line(c, c.C, 'down')
   const edgeX = (c.teP?.at.x ?? c.PT.at.x) // end man on the line (offense)
-  const wrapX = c.PT.at.x + c.ps * 0.9
-  const kickX = edgeX + c.ps * 1.2
-  const lead = !opts.qb ? c.up : c.tail
+  // the hole is off the last down block: outside the tight end's hip if he blocks down, else the tackle's
+  const wrapX = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 0.9
+  const kickX = edgeX + c.ps * 1.4
+  const lead = opts.qb ? c.tail : opts.trap ? c.f.backs.map((b) => c.get(b.id)!).find((b) => b !== carrier) : c.up ?? (c.tail !== carrier ? c.tail : undefined)
   if (opts.trap) {
     // trap: the backside guard kicks out the first down lineman past the center
     line(c, c.PG, 'drive', { climb: true })
@@ -184,8 +189,13 @@ function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boole
     c.QB.actions = [{ kind: 'run', path, style: 'curve', t0: 0.25 }]
     return { ballPath: snapOnly(), notes: 'QB power: down blocks, the back kicks out the end man, backside guard pulls and wraps for the backer. QB follows the puller.' }
   }
+  // the back presses the hole behind the pullers: a beat of patience, then downhill
+  const bp = handoff(c, carrier, path)
+  carrier.actions[0].t0 = opts.counter ? 0.6 : 0.5
+  carrier.actions[0].speed = 6.5
+  bp[1].t = Math.round((bp[1].t + carrier.actions[0].t0!) * 100) / 100
   return {
-    ballPath: handoff(c, carrier, path),
+    ballPath: bp,
     notes: opts.counter
       ? 'Counter GT: down blocks play side; the backside guard pulls and kicks out the end man, the backside tackle pulls and wraps through for the backer.'
       : 'Power: down blocks play side, double the 3-technique if you have him; the back kicks out the end man; the backside guard pulls and wraps for the playside backer.',
@@ -476,6 +486,8 @@ const PA_BOOT: Gen = (c) => {
     { kind: 'handoff', path: [v(q.x + c.ps * 0.8, q.y - 0.7)], fake: c.tail.id },
     { kind: 'pass', path: [v(q.x + bootSide * 2.5, q.y - 2.2), v(q.x + bootSide * 7, q.y - 1)], style: 'curve' },
   ]
+  // protect the boot side: the boot-side tackle reaches the end man (or the up back kicks him, below)
+  if (!c.up) blk(c.BT, 'reach', [v(c.BT.at.x + bootSide * 1.4, c.BT.at.y + 0.6)], { dir: bootSide > 0 ? 'R' : 'L' })
   if (drag) rt(drag, [v(drag.at.x - c.ps * 1, 1.5), v(drag.at.x - c.ps * 12, 5), v(bootSide * 14, 7)], 'curve')
   for (const r of c.pl) {
     if (r.actions.length || OLS.includes(r.id) || r.id === 'QB') continue
