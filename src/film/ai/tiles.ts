@@ -24,9 +24,16 @@ export interface TileOptions {
   fullFrame: boolean
   /** IoU above which two same-class boxes are the same player when merging */
   mergeIou: number
+  /**
+   * Body-part fragments: an upscaled tile often boxes a player's torso or legs as well as the
+   * whole player. A box at least `fragmentInside` inside a same-class box and no bigger than
+   * `fragmentArea` of it is dropped. Set fragmentInside to 1.01 to turn this off.
+   */
+  fragmentInside: number
+  fragmentArea: number
 }
 
-export const DEFAULT_TILES: TileOptions = { rows: 1, overlap: 0.2, fullFrame: true, mergeIou: 0.55 }
+export const DEFAULT_TILES: TileOptions = { rows: 1, overlap: 0.2, fullFrame: true, mergeIou: 0.55, fragmentInside: 0.8, fragmentArea: 0.6 }
 
 /**
  * Square tiles covering a W x H frame: `rows` rows, as many columns as needed to keep at
@@ -61,7 +68,8 @@ export function crop(px: Pixels, r: Rect): Pixels {
  * it is dropped, because the overlap guarantees a neighbouring tile (or the full frame) sees
  * that player whole. Then class-wise NMS removes the duplicates the overlaps create.
  */
-export function mergeTiles(perTile: { rect: Rect; boxes: Box[] }[], W: number, H: number, mergeIou = DEFAULT_TILES.mergeIou, edge = 2): Box[] {
+export function mergeTiles(perTile: { rect: Rect; boxes: Box[] }[], W: number, H: number, opts: Partial<TileOptions> = {}, edge = 2): Box[] {
+  const o = { ...DEFAULT_TILES, ...opts }
   const all: Box[] = []
   for (const { rect: r, boxes } of perTile) {
     const isFull = r.x === 0 && r.y === 0 && r.w === W && r.h === H
@@ -77,7 +85,18 @@ export function mergeTiles(perTile: { rect: Rect; boxes: Box[] }[], W: number, H
       all.push(g)
     }
   }
-  return nms(all, mergeIou)
+  return dropFragments(nms(all, o.mergeIou), o.fragmentInside, o.fragmentArea)
+}
+
+/** Remove boxes that sit inside a much bigger same-class box (see TileOptions.fragmentInside). */
+export function dropFragments(boxes: Box[], inside: number, maxArea: number): Box[] {
+  const area = (b: Box) => b.w * b.h
+  return boxes.filter((b) => !boxes.some((k) => {
+    if (k === b || k.cls !== b.cls || area(b) > maxArea * area(k)) return false
+    const ix = Math.max(0, Math.min(b.x + b.w, k.x + k.w) - Math.max(b.x, k.x))
+    const iy = Math.max(0, Math.min(b.y + b.h, k.y + k.h) - Math.max(b.y, k.y))
+    return (ix * iy) / (area(b) || 1) >= inside
+  }))
 }
 
 /** Run `detect` on the full frame and on each tile, and merge. */
@@ -89,7 +108,7 @@ export async function detectTiled(px: Pixels, detect: (p: Pixels) => Promise<Box
   if (rects.length > 1) {
     for (const rect of rects) perTile.push({ rect, boxes: await detect(crop(px, rect)) })
   }
-  return mergeTiles(perTile, px.width, px.height, o.mergeIou)
+  return mergeTiles(perTile, px.width, px.height, o)
 }
 
 /** Detector passes per frame for a layout (for estimating cost before running). */

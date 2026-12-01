@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { crop, detectTiled, mergeTiles, tileLayout, tilePasses } from './tiles'
+import { crop, detectTiled, dropFragments, mergeTiles, tileLayout, tilePasses } from './tiles'
 import type { Box, Pixels } from './types'
 
 const box = (x: number, y: number, w: number, h: number, score = 0.9): Box => ({ x, y, w, h, score, cls: 'player' })
@@ -69,6 +69,21 @@ describe('mergeTiles', () => {
       { rect: right, boxes: [box(100, 100, 20, 40), box(118, 100, 20, 40, 0.8)] },
     ], 960, 540)
     expect(out).toHaveLength(3)
+  })
+})
+
+describe('dropFragments', () => {
+  it('drops a torso box inside a whole-player box, even when it scores higher', () => {
+    const whole = box(100, 100, 20, 50, 0.6)
+    const torso = box(102, 105, 16, 20, 0.9)
+    expect(dropFragments([torso, whole], 0.8, 0.6)).toEqual([whole])
+  })
+
+  it('keeps overlapping players of similar size, and a small player only partly overlapping', () => {
+    const a = box(100, 100, 20, 50)
+    const b = box(105, 102, 20, 50)
+    const far = box(115, 140, 10, 20)
+    expect(dropFragments([a, b, far], 0.8, 0.6)).toHaveLength(3)
   })
 })
 
