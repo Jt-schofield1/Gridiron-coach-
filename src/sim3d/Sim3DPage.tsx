@@ -262,7 +262,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const pb = useRef<Playback>({ t: sim.tStart, playing: autoPlay, speed: 1, jumped: true }).current
   const rig = useMemo<RigOut[]>(() => sim.players.map(() => ({ head: new THREE.Vector3(), forward: new THREE.Vector3(0, 0, -1), chest: new THREE.Vector3(), ball: new THREE.Matrix4(), root: new THREE.Vector3() })), [sim])
   const overrides = useMemo(() => new Map<number, RootOverride>(), [])
-  const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion }), [sim, pb, rig, overrides, reducedMotion])
+  const ballPose = useMemo(() => ({ on: false, m: new THREE.Matrix4() }), [])
+  const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion, ballPose }), [sim, pb, rig, overrides, reducedMotion, ballPose])
 
   useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart); setSelected(-1); setQuiz(null) }, [sim, pb])
   useEffect(() => { pb.playing = playing }, [playing, pb])

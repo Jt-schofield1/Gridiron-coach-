@@ -23,14 +23,15 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import athleteUrl from './assets/athlete.glb?url'
-import { FLAG, hash01, samplePlayer, type PlayerSample } from './sim'
+import { FLAG, hash01, sampleBall, samplePlayer, type PlayerSample } from './sim'
 import { headingToRotY, useScene } from './context'
 import type { Kit, TeamColors } from './kit'
 import { ARMS, buildAuthoredClips } from './rig/clips'
-import { BONES, BONE_KEYS, poseToLocal, readRest, type BoneKey, type Pose, type RestInfo } from './rig/pose'
+import { BONES, BONE_KEYS, mirrorPose, poseToLocal, readRest, type BoneKey, type Pose, type RestInfo } from './rig/pose'
 import { CH, NCH, STANCE_IDS, bakeAnimTracks, readTrack } from './rig/animTrack'
 import { bodyBulk, bodyScale } from './rig/gait'
 import { rotateWorld, twoBoneIK } from './rig/ik'
+import { findExchanges, newPlan, planAt, type Anchor, type BallPlan, type Grip } from './rig/hands'
 import { REGION, bodyRegions, buildGear } from './rig/gear'
 
 const M2Y = 1 / 0.9144 // the rig is modelled in metres, the world is in yards
@@ -118,6 +119,7 @@ function prepare(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[
   const over: Shared['over'] = {
     carryR: pick(loc(ARMS.carryR), ARM_BONES.R),
     pocket: pick(loc(ARMS.pocket), [...ARM_BONES.L, ...ARM_BONES.R]),
+    pocketM: pick(loc(mirrorPose(ARMS.pocket)), [...ARM_BONES.L, ...ARM_BONES.R]),
     chest: pick(loc(ARMS.chest), [...ARM_BONES.L, ...ARM_BONES.R]),
     catchHigh: pick(loc(ARMS.catchHigh), [...ARM_BONES.L, ...ARM_BONES.R]),
     catchLow: pick(loc(ARMS.catchLow), [...ARM_BONES.L, ...ARM_BONES.R]),
@@ -350,11 +352,16 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
   hidden: number
   onPick?: (i: number) => void
 }) {
-  const { sim, pb, rig, overrides } = useScene()
+  const { sim, pb, rig, overrides, ballPose } = useScene()
   const gltf = useGLTF(athleteUrl)
   const shared = useMemo(() => prepare(gltf), [gltf])
   const n = sim.players.length
   const tracks = useMemo(() => bakeAnimTracks(sim), [sim])
+  const exchanges = useMemo(() => findExchanges(sim), [sim])
+  const plan = useMemo(newPlan, [])
+  const snapCenter = exchanges.find((x) => x.kind === 'snap')?.a ?? -1
+  const chestW = useMemo(() => new Float32Array(n), [n])
+  const pocketSide = useMemo(() => new Float32Array(n), [n])
   const gear = useMemo(buildGear, [])
   const atlas = useMemo(() => numberAtlas(), [fontReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -432,6 +439,183 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
   }), [])
   const pickMesh = useRef<THREE.InstancedMesh>(null)
 
+  // ---- hands on the ball
+  const H = useMemo(() => ({
+    pA: new THREE.Vector3(), pB: new THREE.Vector3(), qA: new THREE.Quaternion(), qB: new THREE.Quaternion(),
+    fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), v: new THREE.Vector3(), v2: new THREE.Vector3(),
+    c: new THREE.Vector3(), q: new THREE.Quaternion(), contact: new THREE.Vector3(), wrist: new THREE.Vector3(), pole: new THREE.Vector3(),
+    sh: new THREE.Vector3(), pd: new THREE.Vector3(), hy: new THREE.Vector3(), m: new THREE.Matrix4(), m3: new THREE.Matrix4(), s: new THREE.Vector3(),
+    x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(),
+    b: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, b2: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, done: new Set<number>(),
+  }), [])
+
+  /** A player's facing (horizontal) and right-hand side, world space. */
+  const frame = (i: number) => {
+    const q = players[i].root.quaternion
+    H.fwd.set(0, 0, 1).applyQuaternion(q); H.fwd.y = 0; H.fwd.normalize()
+    H.right.crossVectors(H.fwd, H.up).normalize() // facing +z, the right hand is at -x
+  }
+  /** Ball orientation from its long axis (model +z) and the laces direction (model +y). */
+  const orient = (axis: THREE.Vector3, laces: THREE.Vector3, out: THREE.Quaternion) => {
+    H.z.copy(axis).normalize()
+    H.y.copy(laces).addScaledVector(H.z, -laces.dot(H.z)).normalize()
+    H.x.crossVectors(H.y, H.z)
+    return out.setFromRotationMatrix(H.m3.makeBasis(H.x, H.y, H.z))
+  }
+  /** Resolve a body anchor to a world position / ball orientation at time t. */
+  const anchor = (a: Anchor, t: number, p: THREE.Vector3, q: THREE.Quaternion) => {
+    const P = players[a.p]
+    const S = P.scale
+    frame(a.p)
+    const B = P.bones
+    switch (a.k) {
+      case 'spot': {
+        const b = sampleBall(sim, sim.tStart, H.b) // where it was spotted
+        p.set(b.x, 0.095, -b.y)
+        q.identity() // laces up, nose along the field
+        break
+      }
+      case 'flight': {
+        const b = sampleBall(sim, t, H.b)
+        p.set(b.x, b.z, -b.y)
+        q.identity()
+        break
+      }
+      case 'under': {
+        // the QB's hands under the center's seat (at the height of the center's crotch)
+        p.copy(P.root.position).addScaledVector(H.fwd, 0.42 * S).addScaledVector(H.up, 0.5 * S)
+        const c = snapCenter >= 0 ? players[snapCenter] : null
+        if (c) p.y = c.bones.hips.getWorldPosition(H.v).y - 0.06 * c.scale
+        orient(H.fwd, H.right, q) // quarter turn: laces into the right hand's fingers
+        break
+      }
+      case 'chest':
+        B.spine3.getWorldPosition(p)
+        p.addScaledVector(H.fwd, 0.25 * S).addScaledVector(H.up, -0.16 * S)
+        orient(H.v.copy(H.fwd).addScaledVector(H.up, 0.7), H.right, q)
+        break
+      case 'belly':
+        B.spine1.getWorldPosition(p)
+        p.addScaledVector(H.fwd, 0.22 * S).addScaledVector(H.up, 0.02 * S)
+        orient(H.right, H.up, q) // across the belt
+        break
+      case 'carry':
+        rig[a.p].ball.decompose(p, q, H.s)
+        break
+    }
+  }
+  /** Drive one arm's wrist so the palm lands on `contact`, elbow toward `poleDir`. */
+  const reach = (i: number, side: 'L' | 'R', contact: THREE.Vector3, poleDir: THREE.Vector3, w: number) => {
+    const P = players[i]
+    const B = P.bones
+    const [arm, fore, hand] = side === 'L' ? [B.armL, B.foreL, B.handL] : [B.armR, B.foreR, B.handR]
+    arm.getWorldPosition(H.sh)
+    // wrist a palm's length back from the contact, toward the shoulder
+    H.wrist.subVectors(H.sh, contact).normalize().multiplyScalar(0.075 * P.scale).add(contact)
+    H.pole.copy(H.sh).addScaledVector(poleDir, 0.4 * P.scale)
+    twoBoneIK(arm, fore, hand, H.wrist, H.pole, w)
+    // aim the hand at the ball (bone +y runs along the fingers)
+    H.hy.set(0, 1, 0).transformDirection(hand.matrixWorld)
+    hand.getWorldPosition(H.v2)
+    H.v.subVectors(contact, H.v2)
+    if (H.v.lengthSq() > 1e-8) {
+      H.q.setFromUnitVectors(H.hy, H.v.normalize())
+      H.q.slerp(tmp.q.identity(), 1 - w)
+      rotateWorld(hand, H.q)
+    }
+  }
+  const applyGrip = (g: Grip, ballP: THREE.Vector3, t: number) => {
+    const P = players[g.p]
+    if (g.p === hidden || overrides.has(g.p)) return
+    const c = H.c
+    if (g.at) anchor(g.at, t, c, H.qB)
+    else c.copy(ballP)
+    frame(g.p)
+    const R = 0.1 // ball half-thickness + glove (yards)
+    const w = g.w
+    const pole = H.pd
+    switch (g.style) {
+      case 'top':
+        H.contact.copy(c).addScaledVector(H.up, R)
+        pole.copy(H.right).addScaledVector(H.fwd, -0.8).normalize()
+        reach(g.p, 'R', H.contact, pole, w)
+        break
+      case 'stack':
+        H.contact.copy(c).addScaledVector(H.up, R * 0.55)
+        pole.copy(H.right).addScaledVector(H.up, -0.5).normalize()
+        reach(g.p, 'R', H.contact, pole, w)
+        frame(g.p)
+        H.contact.copy(c).addScaledVector(H.up, -R * 0.55).addScaledVector(H.fwd, -0.03)
+        pole.copy(H.right).multiplyScalar(-1).addScaledVector(H.up, -0.5).normalize()
+        reach(g.p, 'L', H.contact, pole, w)
+        break
+      case 'sides':
+        H.contact.copy(c).addScaledVector(H.right, R)
+        pole.copy(H.right).addScaledVector(H.up, -0.8).addScaledVector(H.fwd, -0.3).normalize()
+        reach(g.p, 'R', H.contact, pole, w)
+        frame(g.p)
+        H.contact.copy(c).addScaledVector(H.right, -R)
+        pole.copy(H.right).multiplyScalar(-1).addScaledVector(H.up, -0.8).addScaledVector(H.fwd, -0.3).normalize()
+        reach(g.p, 'L', H.contact, pole, w)
+        break
+      case 'clamp': {
+        // inside hand on top (the side the ball came from), outside hand under it
+        const top: 'L' | 'R' = pocketSide[g.p] < 0 ? 'R' : 'L'
+        const sTop = top === 'R' ? 1 : -1
+        H.contact.copy(c).addScaledVector(H.up, R * 1.1)
+        pole.copy(H.right).multiplyScalar(sTop).addScaledVector(H.up, 0.6).normalize()
+        reach(g.p, top, H.contact, pole, w)
+        frame(g.p)
+        H.contact.copy(c).addScaledVector(H.up, -R * 1.1)
+        pole.copy(H.right).multiplyScalar(-sTop).addScaledVector(H.up, -0.6).normalize()
+        reach(g.p, top === 'R' ? 'L' : 'R', H.contact, pole, w)
+        break
+      }
+    }
+    H.done.add(g.p)
+    void P
+  }
+  const handsOnBall = (pl: BallPlan, t: number) => {
+    ballPose.on = pl.active
+    H.done.clear()
+    if (pl.active) {
+      const p = H.pA, q = H.qA
+      if (pl.gunFlight) {
+        // shotgun snap: the sim's spiral, corrected to land exactly in the QB's hands
+        anchor(pl.to, t, H.pB, H.qB)
+        const land = sampleBall(sim, pl.tLand, H.b2)
+        const now = sampleBall(sim, t, H.b)
+        p.set(now.x, now.z, -now.y).addScaledVector(H.v.set(H.pB.x - land.x, H.pB.y - land.z, H.pB.z + land.y), pl.u)
+        const nx = sampleBall(sim, t + 0.03, H.b2)
+        H.v.set(nx.x - now.x, nx.z - now.z, -(nx.y - now.y))
+        if (H.v.lengthSq() > 1e-8) q.setFromUnitVectors(H.z.set(0, 0, 1), H.v.normalize()).multiply(H.q.setFromAxisAngle(H.z.set(0, 0, 1), now.spin))
+        else q.copy(H.qB)
+        q.slerp(H.qB, Math.max(0, (pl.u - 0.7) / 0.3))
+      } else {
+        anchor(pl.from, t, p, q)
+        if (pl.u > 0 && (pl.to.p !== pl.from.p || pl.to.k !== pl.from.k)) {
+          anchor(pl.to, t, H.pB, H.qB)
+          p.lerp(H.pB, pl.u)
+          q.slerp(H.qB, pl.u)
+        }
+        p.y += pl.lift * 4 * pl.u * (1 - pl.u)
+      }
+      ballPose.m.compose(p, q, H.s.set(1, 1, 1))
+      H.pB.copy(p)
+      for (const g of pl.grips) applyGrip(g, H.pB, t)
+    } else {
+      for (const g of pl.grips) applyGrip(g, H.pA, t)
+    }
+    // arms changed after the gear and the clean-pose bookkeeping: redo both for those players
+    for (const i of H.done) {
+      const P = players[i]
+      recordLeft(P)
+      for (const [g, k] of [['capL', 'armL'], ['capR', 'armR']] as const) {
+        meshes[g].setMatrixAt(i, H.m.multiplyMatrices(P.bones[k].matrixWorld, shared.boneInverses[P.boneIdx[k]]))
+      }
+    }
+  }
+
   const lastT = useRef(Number.NaN)
   useFrame(() => {
     const t = pb.t
@@ -439,10 +623,14 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     const jumped = pb.jumped || !(Math.abs(t - lastT.current) < 0.1)
     lastT.current = t
     const ballHolder = sampleHolder(sim, t)
+    // dev only: window.__simSolo = [indices] shows just those players (close-up checks of the exchanges)
+    const solo = import.meta.env.DEV ? (window as unknown as { __simSolo?: number[] }).__simSolo : undefined
     for (let i = 0; i < n; i++) {
       const P = players[i]
       samplePlayer(sim, i, t, sample)
       readTrack(tracks, sim, i, t, ch)
+      chestW[i] = ch[CH.chest]
+      pocketSide[i] = ch[CH.carrySide]
 
       // ---- root
       const ov = overrides.get(i)
@@ -500,7 +688,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         blend(O.punch, ch[CH.punch])
         blend(O.loaded, ch[CH.loaded])
         blend(O.carryR, ch[CH.carry])
-        blend(O.pocket, ch[CH.pocket])
+        blend(ch[CH.carrySide] < 0 ? O.pocketM : O.pocket, ch[CH.pocket])
         blend(O.chest, ch[CH.chest])
         blend(O.catchLow, ch[CH.catchLow])
         blend(O.catchHigh, ch[CH.catchHigh])
@@ -536,7 +724,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       recordLeft(P)
 
       // ---- gear rides its bones (bone.matrixWorld * boneInverse, like skinning)
-      const hide = i === hidden
+      const hide = i === hidden || (solo !== undefined && !solo.includes(i))
       P.mesh.visible = !hide
       const skinMat = (k: BoneKey, out: THREE.Matrix4) => out.multiplyMatrices(B[k].matrixWorld, shared.boneInverses[P.boneIdx[k]])
       const put = (g: GearKey, k: BoneKey) => {
@@ -554,23 +742,17 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       o.forward.copy(tmp.fwd).applyQuaternion(tmp.q).normalize()
       o.chest.setFromMatrixPosition(skinMat('spine3', tmp.m2))
       o.root.copy(P.root.position)
-      if (ballHolder === i) {
-        if (ch[CH.chest] > 0.5 || ch[CH.pocket] > 0.5) {
-          // between the hands, pointing where the chest points
-          const hl = tmp.v.setFromMatrixPosition(B.handL.matrixWorld)
-          const hr = tmp.v2.setFromMatrixPosition(B.handR.matrixWorld)
-          hl.add(hr).multiplyScalar(0.5)
-          skinMat('spine3', tmp.m).decompose(tmp.v2, tmp.q, tmp.s)
-          o.ball.compose(hl, tmp.q, tmp.s.set(1, 1, 1))
-        } else {
-          o.ball.multiplyMatrices(skinMat('handR', tmp.m), ch[CH.throwU] >= 0 ? tmp.ballHand : tmp.ballTuck)
-        }
-      }
+      // the ball in the carrying arm (tuck) or the throwing hand; two-hand holds come from the hands plan
+      if (ballHolder === i) o.ball.multiplyMatrices(skinMat('handR', tmp.m), ch[CH.throwU] >= 0 ? tmp.ballHand : tmp.ballTuck)
       if (pickMesh.current) {
         tmp.m.compose(tmp.v.set(sample.x, 1.0, -sample.y), tmp.q.identity(), tmp.s.set(1, 1, 1))
         pickMesh.current.setMatrixAt(i, tmp.m)
       }
     }
+    // ---- hands on the ball: snaps, the QB's two-hand carry, the mesh and the tuck
+    planAt(exchanges, t, ballHolder, (k) => chestW[k], plan)
+    handsOnBall(plan, t)
+    if (import.meta.env.DEV) Object.assign(window, { __players: players }); (window as unknown as { __plan: unknown }).__plan = { ...plan, grips: plan.grips.map((g) => ({ ...g })), on: ballPose.on, done: [...H.done] }
     Object.values(meshes).forEach((m) => { m.instanceMatrix.needsUpdate = true })
     if (pickMesh.current) pickMesh.current.instanceMatrix.needsUpdate = true
   }, -4)

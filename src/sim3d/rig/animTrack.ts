@@ -9,12 +9,15 @@
  */
 import { GAITS, bodyScale, forwardBlend } from './gait'
 import { BALL_STRIDE, FLAG, STRIDE, type SimResult } from '../sim'
+import { findExchanges } from './hands'
 
 export const CH = {
   idle: 0, walk: 1, jog: 2, run: 3, sprint: 4, back: 5, shufL: 6, shufR: 7, ready: 8, drive: 9, stance: 10, wrap: 11, laid: 12,
   phFwd: 13, phBack: 14, phShufL: 15, phShufR: 16, phDrive: 17,
   stanceId: 18, roll: 19, carry: 20, catchHigh: 21, catchLow: 22, throwU: 23, pocket: 24, punch: 25, loaded: 26,
-  headYaw: 27, carrySide: 28, chest: 29,
+  headYaw: 27,
+  /** handoff pocket: +1 left arm on top (giver on my left), -1 mirrored */
+  carrySide: 28, chest: 29,
   /** hips lowered (metres, legs bend through foot IK) and extra forward pitch of the trunk (deg) */
   crouch: 30, pitch: 31,
   /** stride warp of the active gait (1 = as captured; >1 longer steps) */
@@ -77,6 +80,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
   const handoffs = sim.events.filter((e) => e.kind === 'handoff' || e.kind === 'pitch')
   const catches = sim.events.filter((e) => e.kind === 'catch' || e.kind === 'incomplete')
   const tackle = sim.tackle
+  const snapEx = findExchanges(sim).find((x) => x.kind === 'snap')
   const at = (f: number, i: number, k: number) => fr[(f * n + i) * S + k]
   const smoothK = 1 - Math.exp(-dt / 0.09)
 
@@ -89,11 +93,22 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
     const toMe = passes.find((e) => e.b === i)
     const land = toMe ? catches.find((e) => e.t >= toMe.t) : undefined
     const myHandoff = handoffs.find((e) => e.b === i)
+    const myGive = handoffs.find((e) => e.a === i)
+    const isQB = pl.pos.toUpperCase() === 'QB'
+    const snapT = sim.events.find((e) => e.kind === 'snap')?.t ?? 0
     const w = new Float32Array(WEIGHT_CH.length)
     let ph = [0, 0, 0, 0, 0]
     let crouch = 0, pitch = 0, warp = 1
     let roll = 0, carry = 0, catchHi = 0, catchLo = 0, pocket = 0, punch = 0, loaded = 0, headYaw = 0, chest = 0
     let prevHeading = at(0, i, 2)
+    // handoff pocket side: +1 = the giver is on my left (left arm on top), -1 = on my right
+    let pocketSide = 1
+    if (myHandoff && myHandoff.a !== undefined) {
+      const fh = clamp(Math.round((myHandoff.t - sim.tStart) / dt), 0, F - 1)
+      const hh = at(fh, i, 2)
+      const dx = at(fh, myHandoff.a, 0) - at(fh, i, 0), dy = at(fh, myHandoff.a, 1) - at(fh, i, 1)
+      pocketSide = dx * Math.cos(hh) - dy * Math.sin(hh) > 0 ? -1 : 1
+    }
     for (let f = 0; f < F; f++) {
       const t = sim.tStart + f * dt
       const f0 = Math.max(0, f - 1), f1 = Math.min(F - 1, f + 1)
@@ -121,8 +136,11 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       const athletic = !BACKS.includes(pl.pos.toUpperCase()) && pl.pos.toUpperCase() !== 'QB' && !['WR', 'X', 'Z', 'SL', 'TE', 'Y', 'H', 'F'].includes(pl.pos.toUpperCase())
       const passSet = (flags & FLAG.passSet) !== 0 || (isOL && fwd < -0.3 && sp < 4)
       let tCrouch = 0, tPitch = 0, tWarp = 1
+      // the snapper stays down in his stance until the ball is out of his hand
+      // (and a QB under center rides the center with his hands until it arrives)
+      const snapping = snapEx && (snapEx.a === i || (snapEx.b === i && !snapEx.gun)) && t >= snapEx.t0 && t < snapEx.t1 + 0.03
       if (down) set(isTackler && t < tackle!.t + 0.35 ? CH.wrap : CH.laid, 1)
-      else if (flags & FLAG.stance) set(CH.stance, 1)
+      else if (flags & FLAG.stance || snapping) set(CH.stance, 1)
       else if (flags & FLAG.engaged) {
         // blocking / shedding: short choppy steps under a low, forward-leaning trunk, hands inside
         set(CH.drive, 1); tCrouch = isOL || DLINE.includes(pl.pos.toUpperCase()) ? 0.16 : 0.1; tPitch = 14
@@ -171,17 +189,24 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       const carrier = (flags & FLAG.carrier) !== 0
       // mocap throw: release ~0.65 s into the 1.1 s clip
       const throwing = myPass && t >= myPass.t - THROW_RELEASE && t < myPass.t - THROW_RELEASE + THROW_LEN
-      const holdChest = carrier && myPass && t < myPass.t - THROW_RELEASE
-      const tgtCarry = carrier && !myPass ? 1 : 0
+      // QB: two hands on the ball at the belly until he throws / gives / tucks it to run (or keeps them
+      // there empty for the carry-out fake after a handoff)
+      const holdChest = isQB && (carrier
+        ? myPass ? t < myPass.t - THROW_RELEASE : myGive ? true : t < snapT + 0.9
+        : myGive !== undefined && myGive.kind === 'handoff' && t > myGive.t && t < myGive.t + 0.22 + 0.75)
+      // handoff receiver: arms stay in the pocket / clamp until the ball is secured, then tuck
+      const securing = myHandoff && myHandoff.kind === 'handoff' && t < myHandoff.t + 0.22 + 0.2
+      const tgtCarry = carrier && !myPass && !holdChest && !securing ? 1 : 0
       carry += (tgtCarry - carry) * smoothK * 1.5
-      chest += ((holdChest ? 1 : 0) - chest) * smoothK * 1.5
+      // (two hands go on the ball the moment it arrives: the hands IK holds it, no ramp from the tuck)
+      chest = holdChest ? 1 : chest - chest * smoothK * 1.5
       const inWin = toMe && land && t > land.t - 0.45 && t < land.t + 0.15
       const ballZ = land ? sim.ball[Math.round((land.t - sim.tStart) / dt) * BALL_STRIDE + 2] : 1.2
       const tHi = inWin && ballZ > 1.55 ? 1 : 0
       const tLo = inWin && ballZ <= 1.55 ? 1 : 0
       catchHi += (tHi - catchHi) * smoothK * 1.5
       catchLo += (tLo - catchLo) * smoothK * 1.5
-      const tPocket = myHandoff && t > myHandoff.t - 0.5 && t < myHandoff.t + 0.15 ? 1 : 0
+      const tPocket = myHandoff && myHandoff.kind === 'handoff' && t > myHandoff.t - 0.5 && t < myHandoff.t + 0.22 + 0.25 ? 1 : 0
       pocket += (tPocket - pocket) * smoothK * 1.5
       punch += ((flags & FLAG.engaged ? 1 : 0) - punch) * smoothK
       loaded += ((passSet && !(flags & FLAG.engaged) ? 1 : 0) - loaded) * smoothK
@@ -211,7 +236,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       data[o + CH.punch] = punch
       data[o + CH.loaded] = loaded
       data[o + CH.headYaw] = headYaw
-      data[o + CH.carrySide] = 1
+      data[o + CH.carrySide] = pocketSide
       data[o + CH.chest] = chest
     }
     void ph
