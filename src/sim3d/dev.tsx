@@ -1,5 +1,5 @@
 /**
- * Standalone dev harness for the 3D sim (open /sim3d.html with `npm run dev`).
+ * Standalone dev harness for the 3D sim (open /lab/sim3d.html with `npm run dev`).
  * ?play=0|1 picks the starter play (0 inside zone, 1 slant), ?cam=<preset>, ?paused=1, ?fps=1.
  * Exposes window.__sim3d for Playwright.
  */

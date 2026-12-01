@@ -16,13 +16,13 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
 page.on('pageerror', (e) => errors.push(String(e)))
 
 const mode = process.env.MODE ?? 'light'
-await page.goto(`${BASE}/playbook.html?reset=1&mode=${mode}`)
+await page.goto(`${BASE}/lab/playbook.html?reset=1&mode=${mode}`)
 await page.getByTestId('play-grid').waitFor()
 await page.waitForTimeout(600)
 await page.screenshot({ path: `${OUT}/playbook-grid${mode === 'dark' ? '-dark' : ''}.png` })
 
 // Editor on a drawn play.
-await page.getByRole('button', { name: 'Open I Rt Z Short 26 Power' }).click()
+await page.getByText('I Rt Z Short 26 Power', { exact: true }).click()
 await page.getByTestId('play-editor').waitFor()
 await page.waitForTimeout(400)
 // Draw an extra route for X with the mouse: drag from the X glyph.
@@ -64,7 +64,7 @@ await page.screenshot({ path: `${OUT}/playbook-export-sheet.png` })
 for (const kind of ['wristband', 'callsheet']) {
   const p2 = await ctx.newPage()
   p2.on('pageerror', (e) => errors.push(String(e)))
-  await p2.goto(`${BASE}/playbook.html?pdf=${kind}`)
+  await p2.goto(`${BASE}/lab/playbook.html?pdf=${kind}`)
   await p2.locator('img[data-page="1"]').waitFor({ timeout: 60000 })
   const n = await p2.locator('img[data-page]').count()
   await p2.locator('img[data-page="1"]').screenshot({ path: `${OUT}/playbook-${kind}-pdf.png` })
@@ -76,9 +76,9 @@ for (const kind of ['wristband', 'callsheet']) {
 // iPad portrait grid.
 const portrait = await browser.newContext({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2, hasTouch: true })
 const pp = await portrait.newPage()
-await pp.goto(`${BASE}/playbook.html?mode=${mode}`)
+await pp.goto(`${BASE}/lab/playbook.html?mode=${mode}`)
 await pp.getByTestId('play-grid').waitFor()
-await pp.getByRole('button', { name: 'Open Gun Doubles Mesh' }).click()
+await pp.getByText('Gun Doubles Mesh', { exact: true }).click()
 await pp.waitForTimeout(600)
 await pp.screenshot({ path: `${OUT}/playbook-editor-portrait.png` })
 

@@ -20,7 +20,7 @@ async function drag(page: Page, from: { x: number; y: number }, ...to: { x: numb
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/playbook.html?reset=1')
+  await page.goto('/lab/playbook.html?reset=1')
   await expect(page.getByTestId('play-grid')).toBeVisible()
 })
 

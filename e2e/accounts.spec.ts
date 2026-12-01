@@ -38,7 +38,10 @@ test('with no cloud config the app is fully local and the staff page says so', a
   await page.getByRole('link', { name: 'Playbook' }).first().click()
   await expect(page.getByTestId('new-play')).toBeVisible()
   await page.getByRole('link', { name: 'Depth' }).first().click()
-  await expect(page.getByRole('button', { name: 'Rebuild from roster' })).toBeVisible()
+  // No roster in this onboarding, so the chart is empty; the head coach still gets the editable instructions, not view-only.
+  await expect(page.getByText('Drag a player by the grip')).toBeVisible()
+  await expect(page.getByText(/staff can reorder this side/)).toHaveCount(0)
+  await expect(page.getByTestId('depth-empty').getByRole('button', { name: 'Go to the Roster' })).toBeVisible()
 })
 
 test('sign-in and join screens render without a cloud', async ({ page }, info) => {

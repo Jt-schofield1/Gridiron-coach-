@@ -39,7 +39,9 @@ test('coach onboards and lands on a fully set-up, team-colored program', async (
   await expect(page.getByRole('heading', { name: 'QB' })).toBeVisible()
   await shot('07-depth')
   await page.getByRole('link', { name: 'Roster' }).first().click()
-  await page.getByText('Marcus Hill').click()
+  // Roster is lazy-loaded; the Depth page (which also lists Marcus Hill) stays up until it arrives.
+  await expect(page.getByRole('heading', { name: 'Roster', level: 1 })).toBeVisible()
+  await page.getByRole('button', { name: /Marcus Hill/ }).first().click()
   await page.getByRole('button', { name: 'Injured' }).click()
   await page.getByRole('button', { name: 'Save' }).click()
   await shot('08-roster')
