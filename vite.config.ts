@@ -32,7 +32,7 @@ export default defineConfig({
       },
       workbox: {
         // App shell + code offline. Never precache video or AI models (too big); models use runtime cache.
-        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,woff2,glb}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
         // Sign-in pages need the network anyway, and must come from the server so they are NOT

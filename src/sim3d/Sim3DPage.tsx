@@ -11,12 +11,15 @@ import { useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import type { Play, Vec } from '../playbook/model'
+import { useApp } from '../app/store'
+import { buildDefense } from '../playbook/library'
+import type { DefenseCall, Play, Vec } from '../playbook/model'
 import { Button, Chip, Jersey, Panel, Segmented, Slab } from '../ui/kit'
 import { describeAssignment, quizScore, quizTarget } from './assign'
 import { Athletes } from './athletes'
 import { Ball } from './ball'
-import { CAMERA_PRESETS, CameraRig, type CameraPreset } from './camera'
+import { baseCall, DefensePicker } from './DefensePicker'
+import { CAMERA_PRESETS, CameraRig, type CameraPreset, type CustomCam } from './camera'
 import { SceneCtx, type Playback, type RigOut, type RootOverride, type SceneShared } from './context'
 import { hex, readTeamColors, type TeamColors } from './kit'
 import { TacklePhysics } from './physics'
@@ -29,6 +32,8 @@ export interface Sim3DApi {
   play(): void
   pause(): void
   setPreset(p: CameraPreset): void
+  /** fixed camera in sim yards (x, y downfield, height); switches to the 'custom' preset */
+  setCamera(c: CustomCam): void
   select(i: number): void
   findPlayer(key: string): number
   sim: SimResult
@@ -47,6 +52,8 @@ export interface Sim3DPageProps {
   /** test / embedding hook */
   apiRef?: React.RefObject<Sim3DApi | null>
   showFps?: boolean
+  /** defense to run an offensive play against: a library call, or null for `opposing`. Default: the team's base defense. */
+  initialDefense?: DefenseCall | null
 }
 
 const SPEEDS = ['0.25', '0.5', '1', '1.5', '2'] as const
@@ -220,8 +227,17 @@ function Overlay({ children }: { children: ReactNode }) {
 
 // ------------------------------------------------------------------ page
 
-export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps }: Sim3DPageProps) {
-  const sim = useMemo(() => simulate(play, opposing), [play, opposing])
+export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
+  const scheme = useApp((s) => s.team?.defense)
+  const isOffense = play.side === 'O'
+  // "Run it against": offensive plays default to the team's base defense from onboarding
+  const [vsCall, setVsCall] = useState<DefenseCall | null>(() => (initialDefense !== undefined ? initialDefense : isOffense ? baseCall(scheme) : null))
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const against = useMemo<Play | null | undefined>(() => {
+    if (!isOffense || !vsCall) return opposing
+    return { ...buildDefense(vsCall, play), id: 'library-defense', createdAt: 0, updatedAt: 0 }
+  }, [isOffense, vsCall, opposing, play])
+  const sim = useMemo(() => simulate(play, against), [play, against])
   const homeTeam: 'O' | 'D' = play.side === 'D' ? 'D' : 'O'
   const reducedMotion = !!useReducedMotion()
   const [colors, setColors] = useState<TeamColors>(() => readTeamColors())
@@ -235,7 +251,12 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const [allRoutes, setAllRoutes] = useState(false)
   const [quiz, setQuiz] = useState<Quiz | null>(null)
   const [dpr, setDpr] = useState<[number, number]>([1, 2])
+  // Lite mode for devices that can't keep up (software WebGL, weak GPUs): no crowd, no shadows, 1x pixels.
+  // The ~900k-triangle crowd dominates the frame; the players and the play itself are unchanged.
+  const [lite, setLite] = useState(false)
   const fpsRef = useRef(0)
+  const customCam = useRef<CustomCam | null>(null)
+  const [, setCamTick] = useState(0)
   const [fpsShown, setFpsShown] = useState(0)
 
   const pb = useRef<Playback>({ t: sim.tStart, playing: autoPlay, speed: 1, jumped: true }).current
@@ -243,7 +264,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const overrides = useMemo(() => new Map<number, RootOverride>(), [])
   const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion }), [sim, pb, rig, overrides, reducedMotion])
 
-  useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart) }, [sim, pb])
+  useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart); setSelected(-1); setQuiz(null) }, [sim, pb])
   useEffect(() => { pb.playing = playing }, [playing, pb])
   useEffect(() => { pb.speed = Number(speed) }, [speed, pb])
 
@@ -284,6 +305,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
       play: () => setPlaying(true),
       pause: () => setPlaying(false),
       setPreset,
+      setCamera: (c) => { customCam.current = c; setPreset('custom'); setCamTick((k) => k + 1) },
       select: setSelected,
       findPlayer: (key) => sim.players.findIndex((p) => p.key === key),
       sim,
@@ -332,15 +354,19 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
     <div className="relative h-full min-h-[560px] w-full touch-none select-none overflow-hidden bg-ink">
       <Canvas
         frameloop={playing ? 'always' : 'demand'}
-        shadows={{ type: THREE.PCFSoftShadowMap }}
+        shadows={lite ? false : { type: THREE.PCFSoftShadowMap }}
         dpr={dpr}
         gl={{ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }}
         camera={{ fov: 45, near: 0.5, far: 1500, position: [60, 30, 10] }}
-        onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05 }}
+        onCreated={({ gl }) => {
+          gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05
+          if (isSoftwareRenderer(gl)) { setLite(true); setDpr([1, 1]) }
+        }}
         onPointerMissed={() => { if (!quiz) setSelected(-1) }}
       >
         <KeepAwake token={++renders.current} />
-        <PerformanceMonitor onDecline={() => setDpr([1, 1.25])} onIncline={() => setDpr([1, 2])} />
+        <PerformanceMonitor onDecline={() => setDpr([1, 1.25])} onIncline={() => { if (!lite) setDpr([1, 2]) }}
+          flipflops={3} onFallback={() => { setLite(true); setDpr([1, 1]) }} />
         <fog attach="fog" args={['#1a1d2a', 140, 520]} />
         <SceneCtx.Provider value={shared}>
           <Driver pb={pb} sim={sim} fpsRef={fpsRef} quizArmed={quiz?.phase === 'armed'}
@@ -349,7 +375,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           <Lights pb={pb} sim={sim} />
           <Sky />
           <group position={[0, 0, sim.los - 50]}>
-            <Stadium colors={colors} teamName={teamName} fontReady={fontReady} />
+            <Stadium colors={colors} teamName={teamName} fontReady={fontReady} crowd={!lite} />
           </group>
           <Physics paused timeStep={1 / 60} gravity={[0, -10.73, 0]}>
             <TacklePhysics />
@@ -361,7 +387,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           <Routes sim={sim} players={routePlayers} emphasis={selected} />
           {quiz?.phase === 'ask' && <QuizGround onPoint={(v) => setQuiz((q) => (q && q.phase === 'ask' ? { ...q, guess: v } : q))} />}
           {quiz && quiz.phase !== 'armed' && <QuizMarkers guess={quiz.guess} answer={quiz.phase === 'reveal' ? quiz.answer : null} color={hex(colors.raw1)} />}
-          <CameraRig preset={preset} subject={subject} />
+          <CameraRig preset={preset} subject={subject} custom={customCam} />
           <ExposeState apiRef={apiRef} />
         </SceneCtx.Provider>
       </Canvas>
@@ -374,16 +400,22 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
               <Button variant="soft" className="pointer-events-auto" onClick={onClose} aria-label="Close simulation">Close</Button>
             )}
             <ScoreBug play={homeTeam === 'O' ? sim.offense : sim.defense} opp={opp} t={uiT} result={done ? resultText : null} />
+            {isOffense && (
+              <div className="pointer-events-auto"><Chip on={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>Run it against</Chip></div>
+            )}
           </div>
           {/* One row that scrolls sideways instead of wrapping a chip down over the field (iPad portrait). */}
           <div className="pointer-events-auto max-w-full overflow-x-auto overscroll-x-contain bg-surface/95 px-2 pt-1 shadow-lg [scrollbar-width:thin] [&>[role=radiogroup]]:flex-nowrap [&_[role=radio]]:shrink-0 [&_[role=radio]]:whitespace-nowrap">
-            <Segmented label="Camera" value={preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
+            <Segmented label="Camera" value={preset === 'custom' ? 'free' : preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
           </div>
         </div>
 
         {/* middle-left: selected player / quiz */}
         <div className="flex flex-1 items-center py-3">
-          {quiz && quiz.phase !== 'armed' ? (
+          {pickerOpen && isOffense ? (
+            <DefensePicker call={vsCall} onChange={setVsCall} baseScheme={scheme}
+              savedName={opposing?.side === 'D' ? opposing.name : undefined} onSaved={() => setVsCall(null)} />
+          ) : quiz && quiz.phase !== 'armed' ? (
             <Panel cut className="pointer-events-auto w-80 max-w-full p-4 shadow-xl">
               <div className="flex items-center gap-3">
                 <Jersey n={sim.players[quiz.player].number} />
@@ -449,4 +481,12 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
       </Overlay>
     </div>
   )
+}
+
+/** Software rasterisers (SwiftShader, llvmpipe) can't draw the full stadium at a usable frame rate. */
+function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
+  const ctx = gl.getContext()
+  const ext = ctx.getExtension('WEBGL_debug_renderer_info')
+  const name = String(ext ? ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER))
+  return /swiftshader|llvmpipe|softpipe|software/i.test(name)
 }

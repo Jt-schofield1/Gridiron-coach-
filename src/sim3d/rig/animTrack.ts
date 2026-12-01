@@ -1,0 +1,204 @@
+/**
+ * Animation tracks baked from a simulation (pure, deterministic, no three.js).
+ *
+ * The sim gives positions / headings / flags at 60 Hz. Here every player gets, per frame:
+ * blend weights for each clip, the phase of each gait cycle (advanced by distance travelled /
+ * the clip's stride, so planted feet stay put), body lean from acceleration, roll into cuts,
+ * head yaw toward the ball, and arm overlays (carry, catch, throw, handoff pocket, block hands).
+ * Baking from frame 0 makes scrubbing exact: any time t reads the same pose.
+ */
+import { GAITS, bodyScale, forwardBlend } from './gait'
+import { BALL_STRIDE, FLAG, STRIDE, type SimResult } from '../sim'
+
+export const CH = {
+  idle: 0, walk: 1, jog: 2, sprint: 3, back: 4, shufL: 5, shufR: 6, kick: 7, drive: 8, stance: 9, wrap: 10, laid: 11,
+  phFwd: 12, phBack: 13, phShuf: 14, phKick: 15, phDrive: 16,
+  stanceId: 17, lean: 18, roll: 19, carry: 20, catchHigh: 21, catchLow: 22, throwU: 23, pocket: 24, punch: 25, loaded: 26,
+  headYaw: 27, carrySide: 28, chest: 29,
+} as const
+export const NCH = 30
+/** blend-weight channels (normalised to sum 1) */
+export const WEIGHT_CH = [CH.idle, CH.walk, CH.jog, CH.sprint, CH.back, CH.shufL, CH.shufR, CH.kick, CH.drive, CH.stance, CH.wrap, CH.laid] as const
+export const STANCE_IDS = ['three', 'threeL', 'wr', 'lb', 'db', 'qbUnder', 'qbGun', 'rb'] as const
+export type StanceName = (typeof STANCE_IDS)[number]
+
+const LINE = ['LT', 'LG', 'C', 'RG', 'RT', 'T', 'G']
+const DLINE = ['DT', 'NT', 'DE']
+const LB = ['MLB', 'LB', 'ILB', 'OLB', 'WLB', 'SLB', 'MIKE', 'WILL', 'SAM']
+const DB = ['CB', 'FS', 'SS', 'S', 'NB', 'NICKEL', 'DB']
+const BACKS = ['RB', 'HB', 'FB', 'TB']
+
+/** Which stance a player takes before the snap. */
+export function stanceFor(pos: string, team: 'O' | 'D', at: { x: number; y: number }): StanceName {
+  const p = pos.toUpperCase()
+  if (team === 'O') {
+    if (LINE.includes(p)) return 'three'
+    if (p === 'QB') return at.y > -2.2 ? 'qbUnder' : 'qbGun'
+    if (BACKS.includes(p)) return 'rb'
+    if ((p === 'TE' || p === 'Y') && Math.abs(at.x) < 8 && at.y > -1.3) return at.x < 0 ? 'threeL' : 'three'
+    return 'wr'
+  }
+  if (DLINE.includes(p)) return at.x > 0 ? 'threeL' : 'three'
+  if (LB.includes(p)) return at.y < 2 && Math.abs(at.x) > 5 ? 'wr' : 'lb'
+  if (DB.includes(p)) return 'db'
+  return 'lb'
+}
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
+const wrap = (a: number) => {
+  while (a > Math.PI) a -= 2 * Math.PI
+  while (a < -Math.PI) a += 2 * Math.PI
+  return a
+}
+
+export interface AnimTracks {
+  /** frames * players * NCH */
+  data: Float32Array
+  n: number
+  frames: number
+}
+
+export function bakeAnimTracks(sim: SimResult): AnimTracks {
+  const n = sim.players.length
+  const F = sim.frameCount
+  const dt = sim.dt
+  const data = new Float32Array(F * n * NCH)
+  const fr = sim.frames
+  const S = STRIDE
+  const passes = sim.events.filter((e) => e.kind === 'pass')
+  const handoffs = sim.events.filter((e) => e.kind === 'handoff' || e.kind === 'pitch')
+  const catches = sim.events.filter((e) => e.kind === 'catch' || e.kind === 'incomplete')
+  const tackle = sim.tackle
+  const at = (f: number, i: number, k: number) => fr[(f * n + i) * S + k]
+  const smoothK = 1 - Math.exp(-dt / 0.09)
+
+  for (let i = 0; i < n; i++) {
+    const pl = sim.players[i]
+    const scale = bodyScale(pl.pos, pl.key)
+    const stance = STANCE_IDS.indexOf(stanceFor(pl.pos, pl.team, pl.start))
+    const isOL = LINE.includes(pl.pos.toUpperCase())
+    const myPass = passes.find((e) => e.a === i)
+    const toMe = passes.find((e) => e.b === i)
+    const land = toMe ? catches.find((e) => e.t >= toMe.t) : undefined
+    const myHandoff = handoffs.find((e) => e.b === i)
+    const w = new Float32Array(WEIGHT_CH.length)
+    let ph = [0, 0, 0, 0, 0]
+    let lean = 0, roll = 0, carry = 0, catchHi = 0, catchLo = 0, pocket = 0, punch = 0, loaded = 0, headYaw = 0, chest = 0
+    let prevHeading = at(0, i, 2)
+    for (let f = 0; f < F; f++) {
+      const t = sim.tStart + f * dt
+      const f0 = Math.max(0, f - 1), f1 = Math.min(F - 1, f + 1)
+      const span = (f1 - f0) * dt || dt
+      const vx = (at(f1, i, 0) - at(f0, i, 0)) / span
+      const vy = (at(f1, i, 1) - at(f0, i, 1)) / span
+      const h = at(f, i, 2)
+      const flags = at(f, i, 5)
+      const sp = Math.hypot(vx, vy)
+      const fwd = vx * Math.sin(h) + vy * Math.cos(h)
+      const lat = vx * Math.cos(h) - vy * Math.sin(h) // + = toward the player's right
+      // acceleration along the body (for lean): from the speeds a few frames apart
+      const fa = Math.max(0, f - 4), fb = Math.min(F - 1, f + 4)
+      const sA = Math.hypot(at(Math.min(F - 1, fa + 1), i, 0) - at(fa, i, 0), at(Math.min(F - 1, fa + 1), i, 1) - at(fa, i, 1)) / dt
+      const sB = Math.hypot(at(fb, i, 0) - at(Math.max(0, fb - 1), i, 0), at(fb, i, 1) - at(Math.max(0, fb - 1), i, 1)) / dt
+      const acc = (sB - sA) / Math.max(dt, (fb - fa) * dt)
+      const omega = wrap(h - prevHeading) / dt
+      prevHeading = h
+
+      // ---- target weights
+      const tw = new Float32Array(WEIGHT_CH.length)
+      const set = (ch: number, v: number) => { tw[WEIGHT_CH.indexOf(ch as (typeof WEIGHT_CH)[number])] += v }
+      const down = (flags & FLAG.down) !== 0
+      const isTackler = tackle && tackle.tackler === i && t >= tackle.t
+      if (down) set(isTackler && t < tackle!.t + 0.35 ? CH.wrap : CH.laid, 1)
+      else if (flags & FLAG.stance) set(CH.stance, 1)
+      else if (flags & FLAG.engaged) set(CH.drive, 1)
+      else if (sp < 0.3) set(CH.idle, 1)
+      else if ((flags & FLAG.passSet || (isOL && fwd < -0.3)) && sp < 4) set(CH.kick, 1)
+      else if (fwd < -0.4 && -fwd >= Math.abs(lat) * 0.8) set(CH.back, 1)
+      else if (Math.abs(lat) > Math.abs(fwd) && sp < 5.5) set(lat > 0 ? CH.shufR : CH.shufL, 1)
+      else {
+        const b = forwardBlend(sp, scale)
+        set(CH.idle, b.idle); set(CH.walk, b.walk); set(CH.jog, b.jog); set(CH.sprint, b.sprint)
+      }
+      // snap into / out of the stance instantly at the snap; otherwise blend
+      const k = f === 0 || (flags & FLAG.stance) ? 1 : smoothK * (down ? 2 : 1)
+      for (let c = 0; c < w.length; c++) w[c] += (tw[c] - w[c]) * Math.min(1, k)
+
+      // ---- phases (distance / stride, per gait)
+      const fb2 = forwardBlend(sp, scale)
+      ph[0] = (ph[0] + (Math.max(0, fwd) * dt) / fb2.cycle) % 1
+      ph[1] = (ph[1] + (Math.max(0, -fwd) * dt) / (GAITS.backpedal.cycle * scale)) % 1
+      ph[2] = (ph[2] + (Math.abs(lat) * dt) / (GAITS.shuffle.cycle * scale)) % 1
+      ph[3] = (ph[3] + (sp * dt) / (GAITS.kickslide.cycle * scale)) % 1
+      ph[4] = (ph[4] + (Math.max(sp, 1.2) * dt) / GAITS.drive.cycle) % 1
+
+      // ---- body lean: pitch with acceleration (burst off the ball), roll into cuts
+      const tLean = clamp(acc * 1.6, -12, 18) + (sp > 5 ? 6 : 0)
+      const tRoll = clamp((Math.atan2(sp * omega, 10.7) * 180) / Math.PI, -28, 28)
+      lean += (tLean - lean) * smoothK
+      roll += (tRoll - roll) * smoothK
+
+      // ---- overlays
+      const carrier = (flags & FLAG.carrier) !== 0
+      const throwing = myPass && t >= myPass.t - 0.42 && t < myPass.t + 0.3
+      const holdChest = carrier && myPass && t < myPass.t - 0.42
+      const tgtCarry = carrier && !myPass ? 1 : 0
+      carry += (tgtCarry - carry) * smoothK * 1.5
+      chest += ((holdChest ? 1 : 0) - chest) * smoothK * 1.5
+      const inWin = toMe && land && t > land.t - 0.45 && t < land.t + 0.15
+      const ballZ = land ? sim.ball[Math.round((land.t - sim.tStart) / dt) * BALL_STRIDE + 2] : 1.2
+      const tHi = inWin && ballZ > 1.55 ? 1 : 0
+      const tLo = inWin && ballZ <= 1.55 ? 1 : 0
+      catchHi += (tHi - catchHi) * smoothK * 1.5
+      catchLo += (tLo - catchLo) * smoothK * 1.5
+      const tPocket = myHandoff && t > myHandoff.t - 0.5 && t < myHandoff.t + 0.15 ? 1 : 0
+      pocket += (tPocket - pocket) * smoothK * 1.5
+      punch += ((flags & FLAG.engaged ? 1 : 0) - punch) * smoothK
+      loaded += ((w[WEIGHT_CH.indexOf(CH.kick)] > 0.5 && !(flags & FLAG.engaged) ? 1 : 0) - loaded) * smoothK
+      // head: look at the ball (within neck range)
+      const bf = f * BALL_STRIDE
+      const bx = sim.ball[bf] - at(f, i, 0), by = sim.ball[bf + 1] - at(f, i, 1)
+      let tYaw = 0
+      if (!(flags & FLAG.stance) && !carrier && !down && Math.hypot(bx, by) > 1) tYaw = clamp((wrap(Math.atan2(bx, by) - h) * 180) / Math.PI, -65, 65)
+      headYaw += (tYaw - headYaw) * smoothK
+
+      // ---- write (weights normalised to 1)
+      const o = (f * n + i) * NCH
+      let sum = 0
+      for (let c = 0; c < w.length; c++) sum += w[c]
+      for (let c = 0; c < w.length; c++) data[o + WEIGHT_CH[c]] = sum > 1e-6 ? w[c] / sum : 0
+      data[o + CH.phFwd] = ph[0]; data[o + CH.phBack] = ph[1]; data[o + CH.phShuf] = ph[2]; data[o + CH.phKick] = ph[3]; data[o + CH.phDrive] = ph[4]
+      data[o + CH.stanceId] = stance
+      data[o + CH.lean] = lean
+      data[o + CH.roll] = roll
+      data[o + CH.carry] = carry
+      data[o + CH.catchHigh] = catchHi
+      data[o + CH.catchLow] = catchLo
+      data[o + CH.throwU] = throwing ? (t - (myPass!.t - 0.42)) / 0.72 : -1
+      data[o + CH.pocket] = pocket
+      data[o + CH.punch] = punch
+      data[o + CH.loaded] = loaded
+      data[o + CH.headYaw] = headYaw
+      data[o + CH.carrySide] = 1
+      data[o + CH.chest] = chest
+    }
+    void ph
+    ph = []
+  }
+  return { data, n, frames: F }
+}
+
+/** Read one player's channels at time t (linear between frames; phases wrap). */
+export function readTrack(tr: AnimTracks, sim: SimResult, i: number, t: number, out: Float32Array): Float32Array {
+  const fi = clamp((t - sim.tStart) / sim.dt, 0, tr.frames - 1)
+  const f0 = Math.floor(fi), f1 = Math.min(tr.frames - 1, f0 + 1), w = fi - f0
+  const a = (f0 * tr.n + i) * NCH, b = (f1 * tr.n + i) * NCH
+  const D = tr.data
+  for (let c = 0; c < NCH; c++) {
+    let d = D[b + c] - D[a + c]
+    if (c >= CH.phFwd && c <= CH.phDrive) { if (d < -0.5) d += 1; if (d > 0.5) d -= 1; out[c] = (D[a + c] + d * w + 1) % 1 }
+    else if (c === CH.stanceId || c === CH.throwU) out[c] = w < 0.5 ? D[a + c] : D[b + c]
+    else out[c] = D[a + c] + d * w
+  }
+  return out
+}
