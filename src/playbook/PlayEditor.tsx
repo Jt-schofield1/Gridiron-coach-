@@ -416,13 +416,14 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
   const ghostOptions = play.side === 'D' ? Object.keys(OFFENSE_FORMATIONS) : play.side === 'O' ? Object.keys(DEFENSE_FRONTS) : []
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg text-ink" data-testid="play-editor">
-      {/* ------------------------------------------------ top bar */}
-      <header className="flex min-h-16 items-center gap-1.5 border-b border-line bg-surface px-2 sm:gap-2 sm:px-3">
+    <section aria-label={`Play editor: ${play.name}`} className="flex h-full min-h-0 flex-col bg-bg text-ink" data-testid="play-editor">
+      <h1 className="sr-only">{play.name || 'Untitled play'}</h1>
+      {/* ------------------------------------------------ top bar: wraps the tools under the name rather than squeezing the name */}
+      <header className="flex min-h-16 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line bg-surface px-2 py-1 sm:gap-x-2 sm:px-3">
         <Button variant="ghost" className="px-3" onClick={onClose} aria-label="Back to playbook">
           <ChevronLeft className="size-5" /><span className="hidden md:inline">Playbook</span>
         </Button>
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-48 flex-1 basis-56 items-center gap-2">
           {play.callNumber !== undefined && (
             <Jersey n={play.callNumber} size="sm" />
           )}
@@ -431,6 +432,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
             className="font-display min-h-11 w-full min-w-0 truncate border-b-2 border-transparent bg-transparent px-1 text-3xl outline-none hover:border-line focus:border-primary-ui focus-visible:outline-none" />
           <span className="hidden shrink-0 text-xs font-medium text-muted lg:inline" aria-live="polite">{saved === 'saving' ? 'Saving…' : 'Saved'}</span>
         </div>
+        <div className="ml-auto flex shrink-0 items-center gap-x-1.5 sm:gap-x-2">
         <IconBtn label="Undo (⌘Z)" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
         <IconBtn label="Redo (⇧⌘Z)" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
         <IconBtn label="Flip play (F)" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
@@ -443,6 +445,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
         <IconBtn label={panelOpen ? 'Hide details (I)' : 'Show details (I)'} onClick={() => setPanelOpen((o) => !o)}>
           {panelOpen ? <PanelRightClose className="size-5" /> : <PanelRightOpen className="size-5" />}
         </IconBtn>
+        </div>
       </header>
 
       <div className="relative flex min-h-0 flex-1">
@@ -463,7 +466,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
         </nav>
 
         {/* ------------------------------------------------ field */}
-        <main ref={mainRef} className="relative min-w-0 flex-1 bg-surface-2">
+        <section ref={mainRef} aria-label="Field" className="relative min-w-0 flex-1 bg-surface-2">
           <PlayDiagram
             play={play} svgRef={svgRef} yardLabels view={zoom ?? 'full'} selectedId={anim ? null : sel?.id ?? null} selectedAction={sel?.action ?? null}
             positions={positions} dimActions={!!anim} ball={ball} ghost={ghostPlayers}
@@ -545,7 +548,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
           <AnimatePresence>
             {showKeys && <Shortcuts onClose={() => setShowKeys(false)} />}
           </AnimatePresence>
-        </main>
+        </section>
 
         {/* ------------------------------------------------ inspector */}
         <AnimatePresence initial={false}>
@@ -571,7 +574,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
           )}
         </AnimatePresence>
       </div>
-    </div>
+    </section>
   )
 }
 

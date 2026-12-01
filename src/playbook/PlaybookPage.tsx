@@ -1,6 +1,7 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { db, uid } from '../data/db'
 import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Wipe, inputCls, spring } from '../ui/kit'
 import { starterPlays } from './formations'
@@ -24,7 +25,34 @@ export default function PlaybookPage() {
   const plays = usePlays()
   const [filter, setFilter] = useState<PlayFilter>(EMPTY_FILTER)
   const [layout, setLayout] = useState<'list' | 'wall'>('list')
-  const [editing, setEditing] = useState<Play | null>(null)
+  // The open play lives in the URL (?play=<id>) so reload, Back and iPad swipe-back all work.
+  const [params, setParams] = useSearchParams()
+  const nav = useNavigate()
+  const loc = useLocation()
+  const openId = params.get('play')
+  // The editor owns its copy while open, so it gets one snapshot per id (later Dexie echoes are ignored).
+  // `fresh` covers a just-created play that the live query hasn't returned yet.
+  const [fresh, setFresh] = useState<Play | null>(null)
+  const [snap, setSnap] = useState<Play | null>(null)
+  const editing = !openId ? null
+    : snap?.id === openId ? snap
+    : plays?.find((p) => p.id === openId) ?? (fresh?.id === openId ? fresh : null)
+  if (editing && editing !== snap) setSnap(editing) // pin it (render-time state update, React's derived-state pattern)
+  const setEditing = (p: Play | null) => {
+    if (p) {
+      setFresh(p)
+      setParams((q) => { const n = new URLSearchParams(q); n.set('play', p.id); return n }, { state: { openedFromList: true } })
+    } else if ((loc.state as { openedFromList?: boolean } | null)?.openedFromList) {
+      nav(-1) // back to the list entry we came from, so Back after Close doesn't reopen the play
+    } else {
+      setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
+    }
+  }
+  // A ?play= that doesn't exist (deleted elsewhere, stale link) falls back to the list.
+  const missing = !!openId && !!plays && !editing
+  useEffect(() => {
+    if (missing) setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
+  }, [missing, setParams])
   const [sheet, setSheet] = useState<'new' | 'export' | null>(null)
   const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
 
@@ -168,7 +196,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
   )
   return (
     <div className="group relative">
-      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring} aria-label={`Open ${play.name}`}
+      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring}
         className={wall ? 'block w-full text-left' : 'flex w-full items-center gap-4 py-3 pr-14 text-left md:gap-6'}>
         {wall ? (
           <>
@@ -178,7 +206,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
             <div className="flex items-start gap-3 p-3 pr-12">
               <Jersey n={play.callNumber} size="sm" />
               <div className="min-w-0">
-                <h3 className="font-display line-clamp-2 text-2xl">{play.name}</h3>
+                <h2 className="font-display line-clamp-2 text-2xl">{play.name}</h2>
                 <div className="mt-1 text-sm">{meta}</div>
               </div>
             </div>
@@ -190,7 +218,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
               <PlayDiagram play={play} view="fit" aspect={1.6} weight={1.5} labels={false} className="size-full" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="font-display text-3xl transition-colors group-hover:text-primary-text">{play.name}</h3>
+              <h2 className="font-display text-3xl transition-colors group-hover:text-primary-text">{play.name}</h2>
               <div className="mt-1">{meta}</div>
               {play.tags.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">

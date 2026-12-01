@@ -1,7 +1,7 @@
 /**
  * Film AI lab: a dev harness (not a product route) that runs the whole engine
  * on a clip in a real browser and visualises every stage.
- *   npm run dev -> http://localhost:5173/film-lab.html
+ *   npm run dev -> http://localhost:5173/lab/film-lab.html
  * Query params: detector=blob|rfdetr, model=<onnx url>, fps=5, auto=1 (run +
  * auto-calibrate from synthetic ground truth), maxsec=<seconds per segment>.
  */

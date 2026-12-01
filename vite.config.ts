@@ -2,8 +2,15 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+
+// jsPDF's optional html2canvas / dompurify / canvg are never used by the exports; see the stub.
+const jspdfOptional = fileURLToPath(new URL('./src/playbook/jspdfOptional.ts', import.meta.url))
 
 export default defineConfig({
+  resolve: {
+    alias: [{ find: /^(html2canvas|dompurify|canvg)$/, replacement: jspdfOptional }],
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -33,8 +40,9 @@ export default defineConfig({
         // The onnxruntime WASM runtime (~20 MB, too big to precache) is kept after first use so a
         // stored model can still run with no network.
         runtimeCaching: [
-          { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.endsWith('.wasm'),
-            handler: 'CacheFirst', options: { cacheName: 'ort-runtime', expiration: { maxEntries: 4 } } },
+          // Models live in Cache Storage via src/film/ai/modelStore.ts, so the service worker keeps no copy.
+          { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.wasm'),
+            handler: 'CacheFirst', options: { cacheName: 'ai-runtime', expiration: { maxEntries: 4 }, cacheableResponse: { statuses: [200] } } },
         ],
       },
     }),
