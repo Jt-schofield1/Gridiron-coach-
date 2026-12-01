@@ -1,8 +1,12 @@
 import { AnimatePresence, motion, useReducedMotion, type HTMLMotionProps } from 'motion/react'
-import { useId, type ReactNode } from 'react'
+import { useEffect, useId, type ReactNode } from 'react'
 import { Link, type LinkProps } from 'react-router'
 
 export const spring = { type: 'spring', stiffness: 420, damping: 34, mass: 0.8 } as const
+
+/** Every top-level screen shares one column and one title size, so moving between them doesn't jump. */
+export const pageCls = 'mx-auto max-w-6xl px-5 pt-6 pb-12 md:px-10 md:pt-10'
+export const titleCls = 'font-display text-6xl md:text-7xl'
 
 /** Primary action: a broadcast-style parallelogram. Text stays upright. */
 export function Slab({ className = '', children, ...rest }: HTMLMotionProps<'button'>) {
@@ -129,11 +133,12 @@ export const HashRule = ({ className = '' }: { className?: string }) => <div ari
  * Diagonal team-color wipe. Render with a changing `k` to play it.
  * Three slabs sweep across; content behind swaps at the midpoint.
  */
-export function Wipe({ k }: { k: string | number }) {
+export function Wipe({ k, skipFirst = false }: { k: string | number; skipFirst?: boolean }) {
   const reduce = useReducedMotion()
   if (reduce) return null
   return (
-    <AnimatePresence>
+    // skipFirst: stay quiet when the screen first mounts (arriving by the nav has its own transition).
+    <AnimatePresence initial={!skipFirst}>
       <motion.div key={k} aria-hidden className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
         {['bg-primary', 'bg-secondary', 'bg-tertiary'].map((c, i) => (
           <motion.span key={c} className={`absolute inset-y-[-20%] left-0 w-[160%] -skew-x-[20deg] ${c}`}
@@ -167,6 +172,42 @@ export function FieldProgress({ step, total, endzone }: { step: number; total: n
       <div className="absolute inset-y-0 right-0 flex w-[14%] items-center justify-center overflow-hidden bg-primary px-1">
         <span className="truncate font-display text-lg text-on-primary">{endzone}</span>
       </div>
+    </div>
+  )
+}
+
+export type ToastMsg = { text: string; action?: { label: string; run: () => void } }
+
+/**
+ * Feedback after an action: an ink broadcast strip led by a team-color slab. It sits over the content
+ * column, never over the nav, and carries at most one action (Undo, Open it). Mount one per page and
+ * pass null to hide it; it clears itself after `ms` (longer when it offers an action).
+ */
+export function Toast({ msg, onDone, ms = 5000, testId }: { msg: ToastMsg | null; onDone: () => void; ms?: number; testId?: string }) {
+  const reduce = useReducedMotion()
+  const wait = msg?.action ? ms + 2000 : ms
+  useEffect(() => {
+    if (!msg) return
+    const t = setTimeout(onDone, wait)
+    return () => clearTimeout(t)
+  }, [msg, onDone, wait])
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4 md:bottom-6 md:left-[76px] lg:left-64">
+      <AnimatePresence>
+        {msg && (
+          // one strip: a new message replaces the text in place rather than stacking a second toast
+          <motion.div key="toast" role="status" data-testid={testId}
+            initial={reduce ? { opacity: 0 } : { opacity: 0, x: -32 }} animate={{ opacity: 1, x: 0 }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, y: 12, transition: { duration: 0.16 } }} transition={spring}
+            className="slab-shadow pointer-events-auto flex max-w-[min(44rem,100%)] items-center gap-3 bg-ink py-1 pr-1.5 font-semibold text-bg">
+            <span aria-hidden className="-ml-1 w-3 self-stretch -skew-x-12 bg-primary" />
+            <motion.span key={msg.text} className="py-2" initial={reduce ? false : { opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={spring}>{msg.text}</motion.span>
+            {msg.action
+              ? <button type="button" className="min-h-11 shrink-0 px-3 font-bold underline underline-offset-4" onClick={() => { msg.action!.run(); onDone() }}>{msg.action.label}</button>
+              : <span className="w-2" />}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
