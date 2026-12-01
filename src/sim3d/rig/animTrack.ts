@@ -143,7 +143,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       else if (flags & FLAG.stance || snapping) set(CH.stance, 1)
       else if (flags & FLAG.engaged) {
         // blocking / shedding: short choppy steps under a low, forward-leaning trunk, hands inside
-        set(CH.drive, 1); tCrouch = isOL || DLINE.includes(pl.pos.toUpperCase()) ? 0.16 : 0.1; tPitch = 14
+        set(CH.drive, 1); tCrouch = isOL || DLINE.includes(pl.pos.toUpperCase()) ? 0.2 : 0.12; tPitch = 26
       } else if (sp < 0.35) {
         set(athletic || passSet ? CH.ready : CH.idle, 1)
         if (passSet) { tCrouch = 0.08; tPitch = -6 }
@@ -165,6 +165,10 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
         // drive phase: the trunk leans into hard acceleration (first steps off the ball)
         tPitch = clamp(acc * 1.3, 0, 16)
       }
+      // linemen fire out low off the snap: pads under the opponent's, hands up ready to strike
+      const isDL = DLINE.includes(pl.pos.toUpperCase())
+      const fireOut = (isOL || isDL) && t > snapT && t < snapT + 1.2 && !passSet && !down && !(flags & (FLAG.engaged | FLAG.stance))
+      if (fireOut) { tCrouch = Math.max(tCrouch, 0.16); tPitch = Math.max(tPitch, 30) }
       crouch += (tCrouch - crouch) * smoothK
       pitch += (tPitch - pitch) * smoothK
       warp += (tWarp - warp) * smoothK
@@ -208,7 +212,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       catchLo += (tLo - catchLo) * smoothK * 1.5
       const tPocket = myHandoff && myHandoff.kind === 'handoff' && t > myHandoff.t - 0.5 && t < myHandoff.t + 0.22 + 0.25 ? 1 : 0
       pocket += (tPocket - pocket) * smoothK * 1.5
-      punch += ((flags & FLAG.engaged ? 1 : 0) - punch) * smoothK
+      punch += ((flags & FLAG.engaged ? 1 : fireOut ? 0.6 : 0) - punch) * smoothK
       loaded += ((passSet && !(flags & FLAG.engaged) ? 1 : 0) - loaded) * smoothK
       // head: look at the ball (within neck range)
       const bf = f * BALL_STRIDE

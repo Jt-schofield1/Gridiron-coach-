@@ -12,7 +12,7 @@
  * hands grip it with which grip. The renderer turns anchors into world points from the animated
  * skeletons and drives the arms there with IK, so the ball never floats between players.
  */
-import { BALL_STRIDE, type SimResult } from '../sim'
+import { BALL_STRIDE, FLAG, STRIDE, type SimResult } from '../sim'
 
 export interface Exchange {
   kind: 'snap' | 'handoff' | 'pitch'
@@ -183,4 +183,35 @@ export function planAt(xs: Exchange[], t: number, holder: number, chestW: (i: nu
     }
   }
   return out
+}
+
+// ------------------------------------------------------------------ blocks: hands on the man
+
+export interface Block {
+  /** blocker / defender */
+  o: number
+  d: number
+  t0: number
+  t1: number
+}
+
+/** Every engagement (block) with the time it ends (shed, or the blocker is no longer engaged). */
+export function findBlocks(sim: SimResult): Block[] {
+  const out: Block[] = []
+  const n = sim.players.length
+  const engagedAt = (i: number, f: number) => (sim.frames[(f * n + i) * STRIDE + 5] & FLAG.engaged) !== 0
+  for (const e of sim.events) {
+    if (e.kind !== 'engage' || e.a === undefined || e.b === undefined) continue
+    const shed = sim.events.find((x) => x.kind === 'shed' && x.a === e.a && x.b === e.b && x.t >= e.t)
+    let f = Math.max(0, Math.round((e.t - sim.tStart) / sim.dt)) + 2
+    while (f < sim.frameCount && engagedAt(e.a, f) && engagedAt(e.b, f)) f++
+    const t1 = Math.min(shed ? shed.t : Infinity, sim.tStart + f * sim.dt)
+    if (t1 - e.t > 0.05) out.push({ o: e.a, d: e.b, t0: e.t, t1 })
+  }
+  return out
+}
+
+/** Weight of a block's hands at time t: on over 0.12 s, off over 0.15 s. */
+export function blockWeight(b: Block, t: number) {
+  return smooth((t - b.t0) / 0.12) * smooth((b.t1 - t) / 0.15)
 }

@@ -31,7 +31,7 @@ import { BONES, BONE_KEYS, mirrorPose, poseToLocal, readRest, type BoneKey, type
 import { CH, NCH, STANCE_IDS, bakeAnimTracks, readTrack } from './rig/animTrack'
 import { bodyBulk, bodyScale } from './rig/gait'
 import { rotateWorld, twoBoneIK } from './rig/ik'
-import { findExchanges, newPlan, planAt, type Anchor, type BallPlan, type Grip } from './rig/hands'
+import { blockWeight, findBlocks, findExchanges, newPlan, planAt, type Anchor, type BallPlan, type Grip } from './rig/hands'
 import { REGION, bodyRegions, buildGear } from './rig/gear'
 
 const M2Y = 1 / 0.9144 // the rig is modelled in metres, the world is in yards
@@ -358,7 +358,8 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
   const n = sim.players.length
   const tracks = useMemo(() => bakeAnimTracks(sim), [sim])
   const exchanges = useMemo(() => findExchanges(sim), [sim])
-  const plan = useMemo(newPlan, [])
+  const blocks = useMemo(() => findBlocks(sim), [sim])
+  const plan = useMemo(() => newPlan(), [])
   const snapCenter = exchanges.find((x) => x.kind === 'snap')?.a ?? -1
   const chestW = useMemo(() => new Float32Array(n), [n])
   const pocketSide = useMemo(() => new Float32Array(n), [n])
@@ -446,7 +447,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     c: new THREE.Vector3(), q: new THREE.Quaternion(), contact: new THREE.Vector3(), wrist: new THREE.Vector3(), pole: new THREE.Vector3(),
     sh: new THREE.Vector3(), pd: new THREE.Vector3(), hy: new THREE.Vector3(), m: new THREE.Matrix4(), m3: new THREE.Matrix4(), s: new THREE.Vector3(),
     x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(),
-    b: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, b2: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, done: new Set<number>(),
+    b: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, b2: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, done: new Set<number>(), busy: new Set<number>(),
   }), [])
 
   /** A player's facing (horizontal) and right-hand side, world space. */
@@ -575,9 +576,36 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     H.done.add(g.p)
     void P
   }
+  /** Blocker / defender: both hands inside on the other man's chest plate, elbows in. */
+  const handsOnMan = (i: number, j: number, w: number) => {
+    if (i === hidden || overrides.has(i) || overrides.has(j)) return
+    const Pj = players[j]
+    frame(i)
+    Pj.bones.spine3.getWorldPosition(H.c)
+    players[i].bones.spine3.getWorldPosition(H.v)
+    H.v.sub(H.c); H.v.y = 0
+    if (H.v.lengthSq() < 1e-6) return
+    H.v.normalize()
+    H.c.addScaledVector(H.v, 0.16 * Pj.scale).addScaledVector(H.up, -0.06 * Pj.scale) // front of his pads
+    for (const side of [1, -1] as const) {
+      frame(i)
+      H.contact.copy(H.c).addScaledVector(H.right, side * 0.12 * Pj.scale)
+      H.pd.copy(H.right).multiplyScalar(side * 0.35).addScaledVector(H.up, -0.8).addScaledVector(H.fwd, -0.4).normalize()
+      reach(i, side > 0 ? 'R' : 'L', H.contact, H.pd, w)
+    }
+    H.done.add(i)
+  }
   const handsOnBall = (pl: BallPlan, t: number) => {
     ballPose.on = pl.active
-    H.done.clear()
+    // blocks first (a ball grip wins if a player has both)
+    const busy = H.busy
+    busy.clear()
+    for (const b of blocks) {
+      const w = blockWeight(b, t)
+      if (w < 0.01) continue
+      handsOnMan(b.o, b.d, w)
+      if (!busy.has(b.d)) { handsOnMan(b.d, b.o, w); busy.add(b.d) }
+    }
     if (pl.active) {
       const p = H.pA, q = H.qA
       if (pl.gunFlight) {
@@ -610,6 +638,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     for (const i of H.done) {
       const P = players[i]
       recordLeft(P)
+      if (!P.mesh.visible) continue
       for (const [g, k] of [['capL', 'armL'], ['capR', 'armR']] as const) {
         meshes[g].setMatrixAt(i, H.m.multiplyMatrices(P.bones[k].matrixWorld, shared.boneInverses[P.boneIdx[k]]))
       }
@@ -751,6 +780,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     }
     // ---- hands on the ball: snaps, the QB's two-hand carry, the mesh and the tuck
     planAt(exchanges, t, ballHolder, (k) => chestW[k], plan)
+    H.done.clear()
     handsOnBall(plan, t)
     if (import.meta.env.DEV) Object.assign(window, { __players: players }); (window as unknown as { __plan: unknown }).__plan = { ...plan, grips: plan.grips.map((g) => ({ ...g })), on: ballPose.on, done: [...H.done] }
     Object.values(meshes).forEach((m) => { m.instanceMatrix.needsUpdate = true })
