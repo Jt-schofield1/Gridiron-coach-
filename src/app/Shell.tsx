@@ -1,22 +1,48 @@
-import { NavLink, Outlet, useLocation } from 'react-router'
-import { Box, ClipboardList, Film, Home, LayoutGrid, Settings, Users, type LucideIcon } from 'lucide-react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { Box, ClipboardList, Cloud, CloudOff, Film, Home, LayoutGrid, RefreshCw, Settings, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
 import { useApp } from './store'
 import { SlantPill } from '../ui/kit'
 import { useDocumentTitle } from './useDocumentTitle'
+import { canRead, ROLE_LABEL, type Kind } from '../sync/roles'
+import { statusLabel, useCloud, type SyncStatus } from '../sync/state'
+import { useRole } from '../sync/useRole'
 
-type Item = { to: string; label: string; short: string; icon: LucideIcon }
+/** `needs`: hidden for roles that can't read that kind (players don't see the roster or film). */
+type Item = { to: string; label: string; short: string; icon: LucideIcon; needs?: Kind }
 const NAV: Item[] = [
   { to: '/', label: 'Home', short: 'Home', icon: Home },
   { to: '/playbook', label: 'Playbook', short: 'Playbook', icon: LayoutGrid },
   { to: '/sim', label: '3D Sim', short: '3D Sim', icon: Box },
-  { to: '/film', label: 'Film', short: 'Film', icon: Film },
-  { to: '/roster', label: 'Roster', short: 'Roster', icon: Users },
+  { to: '/film', label: 'Film', short: 'Film', icon: Film, needs: 'clip' },
+  { to: '/roster', label: 'Roster', short: 'Roster', icon: Users, needs: 'player' },
   { to: '/depth', label: 'Depth chart', short: 'Depth', icon: ClipboardList },
+  { to: '/staff', label: 'Staff', short: 'Staff', icon: ShieldCheck },
 ]
 const SETTINGS: Item = { to: '/settings', label: 'Settings', short: 'Settings', icon: Settings }
 
 /** Title for routes whose pages don't set their own (see useDocumentTitle). */
 const titleFor = (path: string) => (path === '/' ? null : [...NAV, SETTINGS].find((n) => n.to !== '/' && path.startsWith(n.to))?.label ?? null)
+
+const STATUS_ICON: Record<SyncStatus, LucideIcon> = { local: CloudOff, paused: CloudOff, offline: CloudOff, syncing: RefreshCw, synced: Cloud, error: CloudOff }
+
+/** Quiet sync status: one line, links to Staff. Never blocks anything. */
+function SyncStatusLine() {
+  const { configured, status, link } = useCloud()
+  const Icon = STATUS_ICON[status]
+  if (!link) {
+    return configured
+      // a full page load on purpose: see goDoc in src/accounts/ui.tsx
+      ? <a href="/signin?next=/staff" aria-label="Sign in to sync" title="Sign in to sync" className="-ml-1 flex min-h-11 min-w-11 items-center justify-center gap-2 px-1 text-sm font-semibold text-primary-text hover:underline lg:justify-start" data-testid="sync-entry"><Cloud size={18} /><span className="hidden lg:inline">Sign in to sync</span></a>
+      : null
+  }
+  return (
+    <Link to="/staff" title={statusLabel(status)} className="-ml-1 flex min-h-11 min-w-11 items-center justify-center gap-2 px-1 text-sm text-muted hover:text-ink lg:justify-start" data-testid="sync-status" aria-live="polite">
+      <Icon size={18} className={status === 'syncing' ? 'motion-safe:animate-spin' : status === 'synced' ? 'text-primary-text' : ''} />
+      {/* the 76px iPad rail shows the icon; the label stays in the accessibility tree there */}
+      <span className="sr-only lg:not-sr-only">{statusLabel(status)}</span>
+    </Link>
+  )
+}
 
 /** Sleeve stripes in the team's colors: the sidebar's left edge. */
 const Stripes = () => (
@@ -48,6 +74,8 @@ function SideLink({ item, on }: { item: Item; on: boolean }) {
 
 export default function Shell() {
   const team = useApp((s) => s.team)!
+  const { role, linked } = useRole()
+  const nav = NAV.filter((n) => !n.needs || canRead(role, n.needs))
   const loc = useLocation()
   const active = (to: string) => (to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(to))
   const initials = team.school.trim().split(/\s+/).filter((w) => !/^(high|school|middle|academy)$/i.test(w)).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'GC'
@@ -67,17 +95,19 @@ export default function Shell() {
           </div>
         </div>
         <div className="grid gap-1.5 lg:gap-1">
-          {NAV.map((n) => <SideLink key={n.to} item={n} on={active(n.to)} />)}
+          {nav.map((n) => <SideLink key={n.to} item={n} on={active(n.to)} />)}
         </div>
         <div className="mt-auto grid gap-3">
-          {/* Sync status chip (cloud sign-in) mounts here. */}
-          <div className="hidden text-sm text-muted lg:block">Coach {team.coachName.split(' ').slice(-1)[0]}</div>
+          <div>
+            <div className="hidden text-sm text-muted lg:block">{role === 'player' ? team.coachName : `Coach ${team.coachName.split(' ').slice(-1)[0]}`}{linked && role !== 'head' ? `, ${ROLE_LABEL[role].toLowerCase()}` : ''}</div>
+            <SyncStatusLine />
+          </div>
           <SideLink item={SETTINGS} on={active(SETTINGS.to)} />
         </div>
       </nav>
       <main className="h-full min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-primary bg-surface px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] md:hidden" aria-label="Main">
-        {[...NAV, SETTINGS].map(({ to, short, icon: Icon }) => (
+        {[...nav, SETTINGS].map(({ to, short, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={`relative flex min-h-12 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'} ${ring}`}>
             {active(to) && <SlantPill layoutId="tab-slab" />}
             <Icon size={20} className="relative" />

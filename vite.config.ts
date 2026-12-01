@@ -37,8 +37,9 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
-        // The onnxruntime WASM runtime (~20 MB, too big to precache) is kept after first use so a
-        // stored model can still run with no network.
+        // Sign-in pages need the network anyway, and must come from the server so they are NOT
+        // cross-origin isolated (vercel.json); the cached shell carries the isolation headers.
+        navigateFallbackDenylist: [/^\/signin/, /^\/join\//],
         runtimeCaching: [
           // Models live in Cache Storage via src/film/ai/modelStore.ts, so the service worker keeps no copy.
           { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.wasm'),

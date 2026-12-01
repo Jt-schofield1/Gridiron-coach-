@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { cloud } from '../sync/firebase'
 import { Check, ChevronLeft, Plus, Trash2, Upload, Wand2 } from 'lucide-react'
 import { db, uid } from '../data/db'
 import { topLevel, type Level, type Player, type Staff, type StaffRole, type Team } from '../data/types'
@@ -162,6 +163,9 @@ function StepYou({ d, up }: StepProps) {
   return (
     <div>
       <H title="Welcome, Coach." sub="Ten minutes now and your whole program is set up: colors, staff, roster, depth chart and a starter playbook." />
+      {cloud && (
+        <p className="-mt-5 mb-8 text-muted">Already on a staff, or set up on another device? <a href="/signin?next=/" className="inline-flex min-h-11 items-center font-semibold text-primary-text underline">Sign in instead</a></p>
+      )}
       <div className="grid max-w-xl gap-5">
         <Field label="Your name"><input autoFocus className={inputCls} value={d.coachName} onChange={(e) => up({ coachName: e.target.value })} placeholder="Coach Miller" /></Field>
         <Group label="Your role"><Segmented label="Your role" value={d.coachRole} onChange={(v) => up({ coachRole: v })} options={ROLES.slice(0, 4).map((r) => ({ id: r.id, label: r.label }))} /></Group>
@@ -259,7 +263,7 @@ function StepStaff({ d, up }: StepProps) {
   const set = (id: string, patch: Partial<Draft['staff'][number]>) => up({ staff: d.staff.map((s) => (s.id === id ? { ...s, ...patch } : s)) })
   return (
     <div>
-      <H title="Your staff" sub="Coordinators can edit their side of the ball. Position coaches see everything and edit their group. Players get view-only access later." />
+      <H title="Your staff" sub="Coordinators edit their side of the ball. Position coaches and assistants keep the roster and film. After setup, send each one an invite link from Staff." />
       <div className="grid max-w-2xl gap-3">
         <AnimatePresence initial={false}>
           {d.staff.map((s) => (

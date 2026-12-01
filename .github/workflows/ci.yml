@@ -38,3 +38,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'real-model-screens-${{ matrix.tier }}', path: 'docs/screenshots/film-room-model-*.png', if-no-files-found: ignore }
+  # Firestore security rules, and the accounts / invites / roles / sync flow end to end,
+  # against the Firebase emulators (Java + firebase-tools download the emulator jar).
+  firebase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - run: npm ci
+      - run: npm run test:rules
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e:cloud
+        env: { CI: '1' }
