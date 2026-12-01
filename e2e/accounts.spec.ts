@@ -47,7 +47,7 @@ test('with no cloud config the app is fully local and the staff page says so', a
 
 test('sign-in and join screens render without a cloud', async ({ page }, info) => {
   await page.goto('/signin')
-  await expect(page.getByRole('heading', { name: 'Sign in to sync' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your program lives on this device' })).toBeVisible()
   await expect(page.getByTestId('cloud-off')).toBeVisible()
   await page.waitForTimeout(400)
   await shot(page, 'signin-off', info.project.name)

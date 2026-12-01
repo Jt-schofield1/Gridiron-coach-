@@ -5,11 +5,11 @@
  */
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, Check, Plus, Search } from 'lucide-react'
-import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { uid } from '../data/db'
 import { SIDE_LABEL } from '../sync/roles'
 import { useRole } from '../sync/useRole'
-import { Button, Chip, HashRule, Segmented, Slab, inputCls, spring } from '../ui/kit'
+import { Button, Chip, HashRule, Segmented, Slab, Toast, inputCls, spring, type ToastMsg } from '../ui/kit'
 import { COVERAGES, FRONTS, OFFENSE_CATALOG, PRESSURES, formationById } from './library'
 import {
   EMPTY_DEFENSE, EMPTY_OFFENSE, addFromLibrary, distinctCalls, filterCalls, filterOffense, groupCalls, groupOffense, libraryCopies, libraryPlay,
@@ -49,8 +49,8 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
   const [off, setOff] = useState<OffenseFilter>(EMPTY_OFFENSE)
   const [def, setDef] = useState<DefenseFilter>(EMPTY_DEFENSE)
   const [detail, setDetail] = useState<Item | null>(null)
-  const [toast, setToast] = useState<{ text: string; play: Play } | null>(null)
-  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [toast, setToast] = useState<ToastMsg | null>(null)
+  const clearToast = useCallback(() => setToast(null), [])
   // Call numbers handed out before the live query catches up (two quick taps must not share one).
   const pending = useRef<Play[]>([])
 
@@ -73,9 +73,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
     if (!p) return
     pending.current = [...pending.current, p]
     await savePlay(p)
-    clearTimeout(toastTimer.current)
-    setToast({ text: `Added ${p.name} as call ${p.callNumber}`, play: p })
-    toastTimer.current = setTimeout(() => setToast(null), 6000)
+    setToast({ text: `Added ${p.name} as call ${p.callNumber}`, action: { label: 'Open it', run: () => onOpen(p) } })
   }
   const openCopy = (libraryId: string) => {
     const id = copies.get(libraryId)
@@ -115,7 +113,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
         </header>
 
         {!canAdd && (
-          <p className="mt-5 border-l-4 border-secondary bg-surface px-4 py-3" data-testid="library-readonly">
+          <p className="mt-5 border-l-4 border-primary bg-surface px-4 py-3" data-testid="library-readonly">
             {role === 'player' ? 'Browse all you like. Your coaches add plays to the playbook.' : `You can browse these. Only the ${SIDE_LABEL[side].toLowerCase()} staff can add them to the playbook.`}
           </p>
         )}
@@ -186,15 +184,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
             onAdd={() => { void add(detail); setDetail(null) }} onOpen={() => openCopy(detail.id)} />
         )}
       </AnimatePresence>
-      <AnimatePresence>
-        {toast && (
-          <motion.div role="status" initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={spring} data-testid="library-toast"
-            className="fixed inset-x-0 bottom-24 z-50 mx-auto flex w-fit max-w-[92vw] items-center gap-3 border-l-4 border-primary bg-ink py-1.5 pl-4 pr-1.5 font-semibold text-bg shadow-xl md:bottom-6">
-            <Check className="size-5 shrink-0" />{toast.text}
-            <button type="button" className="min-h-11 px-3 font-bold underline" onClick={() => onOpen(toast.play)}>Open it</button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Toast msg={toast} onDone={clearToast} ms={4000} testId="library-toast" />
     </div>
   )
 }
