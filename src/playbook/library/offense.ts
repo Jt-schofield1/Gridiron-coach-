@@ -6,6 +6,8 @@
  * block from the rule at the snap, so the same play works against any front.
  */
 import type { Action, BlockKind, Play, PlayPlayer, Vec } from '../model'
+import { defaultSpeed } from '../model'
+import { samplePath } from '../geometry'
 import { analyzeFormation, gapX, type FormationInfo } from './analyze'
 import { LIB_FORMATIONS, formationById } from './formations'
 
@@ -91,19 +93,66 @@ function stalk(c: Ctx, skip: PlayPlayer[] = []) {
 function runPath(start: Vec, aimX: number, ps: number, meshY = -1.2): Vec[] {
   return [v(start.x + (aimX - start.x) * 0.45, start.y + (meshY - start.y) * 0.55), v(aimX, -1.0), v(aimX + ps * 0.4, 3), v(aimX + ps * 0.9, 12)]
 }
-const handoffT = (from: Vec, to: Vec) => Math.round((0.25 + Math.hypot(to.x - from.x, to.y - from.y) / 6.5) * 100) / 100
 
 function snapOnly(): NonNullable<Play['ballPath']> { return [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }] }
 
-/** Hand the ball to `carrier` on `path`; QB opens to the mesh point. */
-function handoff(c: Ctx, carrier: PlayPlayer, path: Vec[], extra: Partial<Action> = {}, keep?: Vec[]): NonNullable<Play['ballPath']> {
-  carrier.actions = [{ kind: 'run', path, style: 'curve' }]
-  const mesh = path[0]
+/** Seconds to run `d` yards from a standing start: accelerate at `a` to `top` (and brake at `b` to stop there). */
+function runTime(d: number, top: number, a = 10, b = 0): number {
+  if (d <= 1e-6) return 0
+  const k = 1 / (2 * a) + (b ? 1 / (2 * b) : 0)
+  const vPk = Math.sqrt(d / k)
+  return vPk <= top ? vPk / a + (b ? vPk / b : 0) : d / top + top / (2 * a) + (b ? top / (2 * b) : 0)
+}
+
+/**
+ * Hand the ball to `carrier` on `path`; the QB opens to the mesh point.
+ *
+ * The mesh is drawn so it can really be made hand to hand, on time (the 3D sim runs it exactly as drawn):
+ *  - the mesh is a point ON the back's drawn track, and the QB's drawn spot is at arm's length (0.6 yd) beside it;
+ *  - it is the first point of the track that the QB (6 yd/s, braking into his spot) gets to no later than the back
+ *    (sim accelerations: 10 yd/s^2, braking 14), so neither has to wait long or reach across the backfield;
+ *  - gun: the back is beside the QB, so the mesh is where the track crosses the QB's face, in front of him;
+ *  - the handoff time is when the back arrives there, never before the QB can have the snap and ride the mesh
+ *    (`minT`); if that is later than the back would arrive, the back's start (t0) is delayed to arrive on time.
+ */
+function handoff(c: Ctx, carrier: PlayPlayer, path: Vec[], extra: Partial<Action> = {}, keep?: Vec[], run: { t0?: number; speed?: number; minT?: number } = {}): NonNullable<Play['ballPath']> {
   const qb = c.QB.at
-  const qPt = c.under ? v(qb.x + (mesh.x - qb.x) * 0.6, Math.min(qb.y - 0.8, mesh.y + 0.2)) : v(qb.x + Math.sign(mesh.x - qb.x) * 0.4, qb.y - 0.1)
+  const top = run.speed ?? defaultSpeed(carrier.pos)
+  const qbTime = (to: Vec) => runTime(Math.hypot(to.x - qb.x, to.y - qb.y), 6, 10, 14)
+  let mesh: Vec, qPt: Vec, sMesh: number
+  if (!c.under && Math.abs(carrier.at.y - qb.y) < 1.5) {
+    const side = Math.sign((path[1] ?? path[0]).x - qb.x) || c.ps
+    mesh = v(qb.x + side * 0.3, qb.y + 0.6)
+    path = [mesh, ...path.slice(1)]
+    qPt = v(qb.x + side * 0.1, qb.y)
+    sMesh = Math.hypot(mesh.x - carrier.at.x, mesh.y - carrier.at.y)
+  } else {
+    const track = samplePath([carrier.at, ...path], 'curve')
+    let s = 0
+    mesh = path[0]; qPt = qb; sMesh = 0
+    let best = Infinity
+    for (let k = 1; k < track.length; k++) {
+      const a = track[k - 1], b = track[k]
+      const tl = Math.hypot(b.x - a.x, b.y - a.y)
+      if (tl < 1e-9) continue
+      s += tl
+      if (b.y > -1.2) break // the QB stays in the backfield
+      // the QB's spot: arm's length beside the track, on his side of it
+      const nx = -(b.y - a.y) / tl, ny = (b.x - a.x) / tl
+      const sd = Math.sign(nx * (qb.x - b.x) + ny * (qb.y - b.y)) || 1
+      const spot = v(b.x + nx * sd * 0.6, Math.min(b.y + ny * sd * 0.6, qb.y))
+      // the earliest exchange both can make (ties: the first such point on the track)
+      const T = Math.max(qbTime(spot), (run.t0 ?? 0) + runTime(s, top))
+      if (T < best - 1e-3) { best = T; mesh = v(b.x, b.y); qPt = spot; sMesh = s }
+    }
+  }
+  const minT = run.minT ?? (c.under ? 0.45 : 0.65)
+  const arrive = runTime(sMesh, top)
+  const t0 = Math.max(run.t0 ?? 0, minT - arrive, qbTime(qPt) - arrive)
+  const t = Math.round((t0 + arrive) * 100) / 100
+  carrier.actions = [{ kind: 'run', path, style: 'curve', ...(t0 > 0.005 ? { t0: Math.round(t0 * 100) / 100 } : {}), ...(run.speed ? { speed: run.speed } : {}) }]
   c.QB.actions = [{ kind: 'handoff', path: [qPt], target: carrier.id, ...extra }]
   if (keep) c.QB.actions.push({ kind: 'run', path: keep, style: 'curve' })
-  const t = handoffT(carrier.at, mesh)
   return [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: carrier.id, t, kind: 'handoff' }]
 }
 
@@ -129,7 +178,7 @@ const ZONE_READ: Gen = (c) => {
   stalk(c)
   const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
   const keep = [v(c.QB.at.x - c.ps * 1.5, c.QB.at.y + 0.6), v(c.QB.at.x - c.ps * 4.5, -0.5), v(c.QB.at.x - c.ps * 6, 8)]
-  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps), { fake: 'read' }, keep), notes: 'Zone read: line zones playside, the backside end is unblocked. He crashes = QB keeps; he stays = give.' }
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps), { fake: 'read' }, keep, { minT: 0.8 }), notes: 'Zone read: line zones playside, the backside end is unblocked. He crashes = QB keeps; he stays = give.' }
 }
 
 const OZ: Gen = (c) => {
@@ -190,10 +239,7 @@ function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boole
     return { ballPath: snapOnly(), notes: 'QB power: down blocks, the back kicks out the end man, backside guard pulls and wraps for the backer. QB follows the puller.' }
   }
   // the back presses the hole behind the pullers: a beat of patience, then downhill
-  const bp = handoff(c, carrier, path)
-  carrier.actions[0].t0 = opts.counter ? 0.6 : 0.5
-  carrier.actions[0].speed = 6.5
-  bp[1].t = Math.round((bp[1].t + carrier.actions[0].t0!) * 100) / 100
+  const bp = handoff(c, carrier, path, {}, undefined, { t0: opts.counter ? 0.6 : 0.5, speed: 6.5 })
   return {
     ballPath: bp,
     notes: opts.counter
@@ -265,15 +311,21 @@ const JET: Gen = (c) => {
   if (!jet || !c.tail) return null
   for (const q of [c.BT, c.BG, c.C, c.PG, c.PT, c.teP, c.teB]) line(c, q, 'reach')
   const mx = c.QB.at.x - c.ps * 0.5
-  const t = Math.abs(jet.at.x - mx) / 7.5
+  // the exchange: right after the snap under center; from the gun / pistol the snap has to get to the QB first
+  // (about 0.35 s from 5 yards), then he extends the ball. The motion is drawn to end where the jet man is at the
+  // snap: that many yards (at 7.5 yd/s) short of the mesh.
+  const tx = c.under ? 0.2 : Math.round((0.3 + Math.abs(c.QB.at.y) * 0.06) * 100) / 100
+  const trackY = c.QB.at.y + (c.under ? -0.9 : 1.2)
+  const mEnd = v(mx - c.ps * 7.5 * tx, trackY)
+  const t = Math.abs(jet.at.x - mEnd.x) / 7.5
   jet.actions = [
-    { kind: 'motion', path: [v(mx - c.ps * 1.5, c.QB.at.y + (c.under ? -0.3 : 1.2))], t0: -Math.round(t * 100) / 100, speed: 7.5 },
-    { kind: 'run', path: [v(c.ps * 5, c.QB.at.y + 1.5), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 4, -0.5), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 6, 12)], style: 'curve' },
+    { kind: 'motion', path: [mEnd], t0: -Math.round(t * 100) / 100, speed: 7.5 },
+    { kind: 'run', path: [v(c.ps * 5, trackY + 0.3), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 4, -0.5), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 6, 12)], style: 'curve' },
   ]
   blk(c.tail, 'arc', [v(c.tail.at.x + c.ps * 2.5, c.tail.at.y + 1), v((c.teP?.at.x ?? c.PT.at.x) + c.ps * 2.5, 1.5)])
-  c.QB.actions = [{ kind: 'handoff', path: [v(c.QB.at.x - c.ps * 0.2, c.QB.at.y - 0.2)], target: jet.id }]
+  c.QB.actions = [{ kind: 'handoff', path: [v(c.QB.at.x - c.ps * 0.2, trackY + (c.under ? 0.65 : -0.65))], target: jet.id }]
   stalk(c, [jet])
-  return { ballPath: [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: jet.id, t: 0.2, kind: 'handoff' }], notes: 'Jet sweep: full-speed motion, ball at the snap; the line reach-blocks and the back arcs to the force player.' }
+  return { ballPath: [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }, { from: 'QB', to: jet.id, t: tx, kind: 'handoff' }], notes: 'Jet sweep: full-speed motion, ball at the snap; the line reach-blocks and the back arcs to the force player.' }
 }
 
 const SPEED_OPTION: Gen = (c) => {

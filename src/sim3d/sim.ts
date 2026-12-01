@@ -192,6 +192,8 @@ interface Agent {
   zoneSpot: Vec | null
   isOL: boolean
   motionPre: boolean
+  /** decelerate to a stop at the end of the current path (it ends where it is drawn to end) */
+  brakeEnd: boolean
   carryOut: Vec | null
   burst: boolean
   // ---- rule engine
@@ -227,13 +229,25 @@ interface BallState {
 
 const HAND_Z = 1.15
 
-function actionStart(a: Action, agentTop: number, from: Vec): number {
-  if (a.t0 !== undefined) return a.t0
+/** Motion runs at the drawn speed; without one it is a jog (3/4 of the player's top speed). */
+const motionSpeed = (a: Action, agentTop: number) => a.speed ?? agentTop * 0.75
+
+/** A pre-snap motion that leads into a post-snap action (jet, orbit, motion into a route) is run through at speed. */
+const motionLeadsIn = (all: Action[]) => all.some((x) => x.kind !== 'motion')
+
+function actionStart(a: Action, agentTop: number, from: Vec, accel: number, all: Action[]): number {
   if (a.kind === 'motion') {
+    // The motion must be done at the snap, at its drawn end (the QB times the snap to it): start early enough
+    // to cover the path from a standing start (accelerating at `accel`), and, if he sets at the end, to brake
+    // to a stop there (path braking decel is accel * 1.4) and be set 0.15 s before the snap.
+    // An explicit t0 is honoured when it is early enough; it is moved earlier when it cannot be run as drawn.
     const poly = buildPoly(from, a.path, a.style)
-    const sp = (a.speed ?? agentTop) * 0.75
-    return -clamp(poly.length / Math.max(sp, 0.1) + 0.15, 0.6, 4.5)
+    const sp = Math.max(motionSpeed(a, agentTop), 0.1)
+    const set = motionLeadsIn(all) ? 0 : sp / (2 * accel * 1.4) + 0.15
+    const need = -clamp(poly.length / sp + sp / (2 * accel) + set, 0.6, 4.5)
+    return a.t0 !== undefined ? Math.min(a.t0, need) : need
   }
+  if (a.t0 !== undefined) return a.t0
   return 0
 }
 
@@ -320,7 +334,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     const big = ['LT', 'LG', 'C', 'RG', 'RT', 'T', 'G', 'DT', 'NT', 'DE'].includes(pl.pos.toUpperCase())
     // rule defenders: the drawn actions are the diagram; the rules move them
     const queue = (pl.team === 'D' && pl.rule ? [] : [...pl.actions])
-      .map((a, k) => ({ a, k, t: actionStart(a, top, pl.at) }))
+      .map((a, k) => ({ a, k, t: actionStart(a, top, pl.at, big ? 7 : 10, pl.actions) }))
       .sort((x, y) => x.t - y.t || x.k - y.k)
       .map((x) => ({ ...x.a, t0: x.t }))
     const man = queue.find((a) => a.kind === 'man')
@@ -333,8 +347,10 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       manTarget: man && !pl.rule ? findIdx('O', man.target) : -1,
       zoneSpot: zone && zone.path.length && !pl.rule ? { ...zone.path[zone.path.length - 1] } : null,
       isOL: OL_IDS.includes(pl.id.toUpperCase()) || OL_IDS.includes(pl.pos.toUpperCase()),
-      motionPre: false, carryOut: null, burst: false,
-      rule: pl.team === 'D' ? pl.rule : undefined, assist: -1, downUntil: -1, laneX: null, laneDone: false, prev: { ...pl.at },
+      motionPre: false, brakeEnd: false, carryOut: null, burst: false,
+      // downUntil = -Infinity: "not knocked down". (It was -1, which froze everybody and flagged them as down
+      // for t < -1 s, so a pre-snap motion that starts earlier than 1 s before the snap never ran as drawn.)
+      rule: pl.team === 'D' ? pl.rule : undefined, assist: -1, downUntil: -Infinity, laneX: null, laneDone: false, prev: { ...pl.at },
       engagedAt: 0, contact: null, start: { ...pl.at },
     }
   })
@@ -346,6 +362,12 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   const qb = findIdx('O', 'QB')
   if (!ballPath.length && center >= 0 && qb >= 0) ballPath = [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }]
   if (ballPath.length && ballPath[0].kind !== 'snap' && center >= 0 && qb >= 0) ballPath.unshift({ from: 'C', to: 'QB', t: 0, kind: 'snap' })
+  // A drawn handoff time is the EXCHANGE: the ball is in the carrier's belly at the mesh at that moment. The
+  // hand-to-hand ball move below takes HANDOFF_REACH seconds, so it starts that much earlier (if the QB has the
+  // ball by then). Before this the exchange landed 0.22 s late, with the back already 1.5 yd past the mesh.
+  // (Passes and pitches keep their drawn time: that is the release.) Must match the handoff `T` below.
+  const HANDOFF_REACH = 0.22
+  ballPath = ballPath.map((ev) => (ev.kind === 'handoff' ? { ...ev, t: Math.max(0, ev.t - HANDOFF_REACH) } : ev))
   let bpi = 0
 
   const ball: BallState = {
@@ -378,8 +400,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     a.poly = act.path.length ? buildPoly(a.p, act.path, act.style) : null
     a.s = 0
     a.sp = len(a.v)
-    let speed = act.speed ?? a.top
-    if (act.kind === 'motion') speed *= 0.75
+    let speed = act.kind === 'motion' ? motionSpeed(act, a.top) : act.speed ?? a.top
     if (act.kind === 'zone') speed *= 0.88
     // pullers, kick-out and lead blockers run full speed to their landmark; everybody else blocks under control
     if (act.kind === 'block' && !['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(act.block ?? '')) speed *= 0.8
@@ -394,8 +415,15 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     a.backpedal = (act.kind === 'zone' && dir.y > 0.3 && a.team === 'D') || (act.kind === 'block' && a.team === 'O' && !moving && (dir.y < -0.3 || act.block === 'pass')) ||
       (act.kind === 'pass' && a.team === 'O' && dir.y < -0.5)
     a.motionPre = act.kind === 'motion'
+    // Paths that END where they are drawn to end: the runner throttles down and stops on the end point instead
+    // of overshooting it (a QB sets at his drop depth / mesh spot, a receiver settles at the end of his route,
+    // a motion man who sets). Ball-carrier runs, motion into a post-snap action and landmark blocks run through.
+    a.brakeEnd = ['route', 'pass', 'handoff'].includes(act.kind) || (act.kind === 'motion' && !motionLeadsIn(a.pl.actions))
     if (act.kind === 'motion') events.push({ t: act.t0 ?? 0, kind: 'motion', a: a.i })
   }
+
+  /** Has a drawn action still to start (t0 later than now) and has not started any yet. */
+  const waitingForStart = (a: Agent, t: number) => !a.act && a.queue.length > 0 && t < (a.queue[0].t0 ?? 0)
 
   /** Steer velocity toward desired with an acceleration limit; returns new velocity. */
   const steer = (a: Agent, desired: Vec, dt: number) => {
@@ -559,7 +587,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       if (hf?.fake === 'read') {
         // the read: the end man on the line on the back side, left unblocked
         const tgt = agents[findIdx('O', hf.target)]
-        const end = tgt?.act?.path[tgt.act.path.length - 1] ?? { x: 1, y: 0 }
+        // the back's run (still queued at the snap when his drawn start is delayed)
+        const ra = tgt?.act ?? tgt?.queue.find((x) => x.kind === 'run')
+        const end = ra?.path[ra.path.length - 1] ?? { x: 1, y: 0 }
         const back = -(Math.sign(end.x - info.center.x) || 1)
         readDef = unblockedEnd(back, blocked)
       }
@@ -820,6 +850,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   }
 
   const offenseFree = (a: Agent, t: number): Vec => {
+    // waiting for a delayed drawn start (power back's patience, a late release): hold the drawn spot, do not
+    // wander off to escort the QB (who has the ball from the snap) before the play even starts for him
+    if (waitingForStart(a, t)) return arrive(a, a.p, 0)
     const car = carrierIdx(t)
     if (a.blk && a.act?.kind === 'block' && t > 0 && t >= a.blockCooldown && car !== a.i) return blockerDesire(a, t)
     const willThrow = bpi < ballPath.length && ballPath[bpi].from === a.pl.id
@@ -876,7 +909,11 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         const ready = next.kind === 'motion' ? t >= t0 : t >= Math.max(0, t0)
         // motion is cut off by the snap; any other path must finish before the next action
         const busy = a.mode === 'path' && !(a.act?.kind === 'motion' && t >= 0)
-        if (ready && !busy) { a.queue.shift(); startAction(a, next) }
+        // a read-option QB's keep path waits for the read: the read (ball events below) starts it on a keep and
+        // drops it on a give. Without this he left the mesh on his keep path before reading, so he was 2+ yd
+        // away from the back when the ball was handed off.
+        const awaitingRead = next.kind === 'run' && a.act?.kind === 'handoff' && a.act.fake === 'read' && !option
+        if (ready && !busy && !awaitingRead) { a.queue.shift(); startAction(a, next) }
       }
       if (!preSnap && a.mode === 'stance') a.mode = 'free'
     }
@@ -998,7 +1035,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       if (a.mode === 'stance') { a.v = { x: 0, y: 0 }; continue }
       if (a.mode === 'path' && a.poly) {
         // kinematic path following with acceleration and braking into sharp cuts
-        const cap = cornerSpeedCap(a.poly, a.s, a.pathSpeed, a.accel * 1.4)
+        let cap = cornerSpeedCap(a.poly, a.s, a.pathSpeed, a.accel * 1.4)
+        // braking into the end of the path (same decel as into a cut; a small floor so he gets there)
+        if (a.brakeEnd) cap = Math.min(cap, Math.max(0.5, Math.sqrt(2 * a.accel * 1.4 * Math.max(0, a.poly.length - a.s))))
         const target = Math.min(a.pathSpeed, cap)
         a.sp = a.sp < target ? Math.min(target, a.sp + a.accel * DT) : Math.max(target, a.sp - a.accel * 1.6 * DT)
         a.s += a.sp * DT
@@ -1142,7 +1181,10 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
     }
 
-    // ---- separation (no overlapping bodies); path runners are treated as immovable
+    // ---- separation (no overlapping bodies); path runners are treated as immovable, and so is a player
+    // holding his drawn spot until his drawn (delayed) start, e.g. a power back with t0 = 0.5 whom the QB's
+    // reverse pivot brushes past: he must not be shoved off the spot his path is drawn from.
+    const holding = (x: Agent) => x.mode === 'free' && waitingForStart(x, t)
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const A = agents[i], B = agents[j]
@@ -1152,7 +1194,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         if (dd >= minD || dd < 1e-6) continue
         const carrier = carrierIdx(t)
         if (A.i === carrier || B.i === carrier) continue // defenders: that is a tackle; teammates: the runner slips past
-        const movA = A.mode === 'free' ? 1 : 0, movB = B.mode === 'free' ? 1 : 0
+        const movA = A.mode === 'free' && !holding(A) ? 1 : 0, movB = B.mode === 'free' && !holding(B) ? 1 : 0
         if (movA + movB === 0) continue
         const push = mul(norm(sub(A.p, B.p)), (minD - dd) / (movA + movB))
         if (movA) A.p = add(A.p, push)
