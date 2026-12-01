@@ -9,20 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: HF datasets
+      - name: kucab set
         run: |
-          for d in keremberke/nfl-object-detection keremberke/football-object-detection Voxel51/Football-Player-Segmentation manot/football-players vilsonrodrigues/identification-in-football; do
-            echo "== $d"; curl -s "https://huggingface.co/api/datasets/$d" | jq -c '{cardData, siblings: [.siblings[]?.rfilename][:30]}' | head -c 2500; echo
-            curl -sL "https://huggingface.co/datasets/$d/raw/main/README.md" | head -60
-          done
-      - name: preprocessor configs
-        run: for m in nano small medium large; do curl -sL "https://huggingface.co/onnx-community/rfdetr_$m-ONNX/raw/main/preprocessor_config.json"; echo; done
-      - name: Commons PD
-        run: |
-          for q in 'Army Navy football game' 'American football game US Navy' 'football game Air Force Academy' 'US Army football game' 'high school football game'; do
-            echo "== $q"
-            curl -s -A 'gridiron-ci/1.0 (github actions eval)' --get 'https://commons.wikimedia.org/w/api.php' \
-              --data-urlencode "gsrsearch=$q filetype:bitmap" --data-urlencode 'action=query' --data-urlencode 'generator=search' --data-urlencode 'gsrnamespace=6' --data-urlencode 'gsrlimit=40' \
-              --data-urlencode 'prop=imageinfo' --data-urlencode 'iiprop=url|extmetadata|size' --data-urlencode 'iiurlwidth=1280' --data-urlencode 'format=json' \
-              | jq -r '.query.pages[]? | [.title, .imageinfo[0].extmetadata.LicenseShortName.value, .imageinfo[0].width, .imageinfo[0].height, .imageinfo[0].thumburl] | @tsv'
-          done
+          set -e
+          cd /tmp && curl -sL -o t.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip && ls -la t.zip && mkdir t && cd t && unzip -q ../t.zip && find . -maxdepth 2 | head; ls | head
+          curl -sL https://huggingface.co/datasets/keremberke/football-object-detection/raw/main/README.roboflow.txt | head -40
+          curl -sL https://huggingface.co/datasets/keremberke/football-object-detection/raw/main/README.dataset.txt | head -40
+          A=$(find . -name '_annotations.coco.json' | head -1); jq -c '{n: (.images|length), a: (.annotations|length), cats: .categories, lic: .licenses, info: .info}' "$A"
+          jq -c '[.images[:3][] | {file_name, width, height}]' "$A"
+          for f in $(ls */*.jpg | head -3); do echo "IMG $f"; convert "$f" -resize 640x -quality 60 jpg:- | base64 -w0; echo; done
