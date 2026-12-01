@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-gridiron \"vitest run --config vitest.rules.config.ts\"",
+    "test:e2e:cloud": "firebase emulators:exec --only auth,firestore --project demo-gridiron \"FIREBASE_E2E=1 PW_PORT=${PW_PORT:-5312} VITE_FIREBASE_API_KEY=demo-key VITE_FIREBASE_AUTH_DOMAIN=demo-gridiron.firebaseapp.com VITE_FIREBASE_PROJECT_ID=demo-gridiron VITE_FIREBASE_APP_ID=demo-app VITE_FIREBASE_EMULATORS=1 playwright test e2e/accounts-cloud.spec.ts --trace off\""
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.0",
@@ -15,11 +18,11 @@
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "@react-three/rapier": "^2.2.0",
-    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.5",
     "culori": "^4.0.2",
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
+    "firebase": "^13.4.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.84.0",
     "mediabunny": "^1.66.5",
@@ -34,6 +37,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@playwright/test": "^1.65.1",
     "@types/culori": "^4.0.1",
     "@types/node": "^26.6.6",
@@ -41,6 +45,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "fake-indexeddb": "^6.2.8",
+    "firebase-tools": "^15.37.0",
     "oxlint": "^1.94.0",
     "pdfjs-dist": "^6.5.438",
     "typescript": "~7.0.2",

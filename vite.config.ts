@@ -35,6 +35,9 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
+        // Sign-in pages need the network anyway, and must come from the server so they are NOT
+        // cross-origin isolated (vercel.json); the cached shell carries the isolation headers.
+        navigateFallbackDenylist: [/^\/signin/, /^\/join\//],
         runtimeCaching: [
           { urlPattern: ({ url }) => url.hostname.endsWith('huggingface.co') || url.hostname.endsWith('hf.co'),
             handler: 'CacheFirst', options: { cacheName: 'ai-models', expiration: { maxEntries: 20 } } },

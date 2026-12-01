@@ -4,6 +4,10 @@ import { useApp } from './app/store'
 import Shell from './app/Shell'
 import Home from './home/Home'
 import SimRoute from './sim3d/SimRoute'
+import StaffPage from './accounts/StaffPage'
+import { Downloading } from './accounts/Downloading'
+import { bootCloud } from './sync/cloud'
+import { useCloud } from './sync/state'
 // Split off everything a returning coach doesn't need on first paint. Onboarding and Settings
 // also carry the color engine (culori); startup paints from the team's cached theme instead.
 const Onboarding = lazy(() => import('./onboarding/Onboarding'))
@@ -12,11 +16,15 @@ const RosterPage = lazy(() => import('./roster/RosterPage'))
 const DepthPage = lazy(() => import('./roster/DepthPage'))
 const PlaybookPage = lazy(() => import('./playbook/PlaybookPage'))
 const FilmRoom = lazy(() => import('./film/FilmRoom'))
+const SignInPage = lazy(() => import('./accounts/SignInPage'))
+const JoinPage = lazy(() => import('./accounts/JoinPage'))
 
 function Gate({ children }: { children: ReactNode }) {
   const { team, loaded } = useApp()
+  const linked = useCloud((s) => !!s.link)
   if (!loaded) return null
-  if (!team) return <Navigate to="/welcome" replace />
+  // Linked to a cloud team whose data hasn't arrived yet (just joined, or opened on a new device).
+  if (!team) return linked ? <Downloading /> : <Navigate to="/welcome" replace />
   return children
 }
 
@@ -24,6 +32,8 @@ const page = (el: ReactNode) => <Suspense fallback={null}>{el}</Suspense>
 
 const router = createBrowserRouter([
   { path: '/welcome', element: page(<Onboarding />) },
+  { path: '/signin', element: page(<SignInPage />) },
+  { path: '/join/:teamId/:code', element: page(<JoinPage />) },
   {
     path: '/', element: <Gate><Shell /></Gate>,
     children: [
@@ -34,12 +44,14 @@ const router = createBrowserRouter([
       { path: 'sim', element: <SimRoute /> },
       { path: 'film', element: page(<div className="h-full"><FilmRoom /></div>) },
       { path: 'settings', element: page(<SettingsPage />) },
+      { path: 'staff', element: <StaffPage /> },
     ],
   },
 ])
 
 export default function App() {
   const load = useApp((s) => s.load)
-  useEffect(() => { load() }, [load])
+  // Know this device's cloud link before deciding where to send it; Firebase itself loads in the background.
+  useEffect(() => { void bootCloud().finally(load) }, [load])
   return <RouterProvider router={router} />
 }

@@ -1,0 +1,142 @@
+rules_version = '2';
+
+// Gridiron Coach. Mirrors src/sync/roles.ts line for line; keep them in step.
+// Every team document is teams/{teamId}/records/{kind__id}. Clients never hard-delete
+// records: they set deleted = true so every device syncs the removal.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function memberPath(teamId) { return /databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid); }
+    function isMember(teamId) { return signedIn() && exists(memberPath(teamId)); }
+    function roleIn(teamId) { return get(memberPath(teamId)).data.role; }
+    function isHead(teamId) { return isMember(teamId) && roleIn(teamId) == 'head'; }
+
+    function validRole(r) { return r in ['head', 'oc', 'dc', 'stc', 'position', 'assistant', 'player']; }
+    function validSide(s) { return s == null || s in ['O', 'D', 'ST']; }
+    function validKind(k) { return k in ['team', 'staff', 'player', 'play', 'depth', 'clip', 'film', 'practice']; }
+
+    // ---- the permission matrix (src/sync/roles.ts canWrite) ----
+    function roleCanWrite(r, kind, side) {
+      return r == 'head'
+        || (r == 'oc' && kind in ['play', 'depth', 'clip', 'film', 'practice'] && (side == null || side == 'O'))
+        || (r == 'dc' && kind in ['play', 'depth', 'clip', 'film', 'practice'] && (side == null || side == 'D'))
+        || (r == 'stc' && kind in ['play', 'depth', 'clip', 'film', 'practice'] && (side == null || side == 'ST'))
+        || (r == 'position' && kind in ['clip', 'film', 'player'])
+        || (r == 'assistant' && kind in ['player', 'film', 'clip']);
+    }
+    function canWrite(teamId, kind, side) { return isMember(teamId) && roleCanWrite(roleIn(teamId), kind, side); }
+    // Players read the playbook, depth chart and team colors; everyone else reads everything.
+    function canRead(teamId, kind) {
+      return isMember(teamId) && (roleIn(teamId) != 'player' || kind in ['team', 'play', 'depth']);
+    }
+
+    // "Your teams" on a new device: find the member docs that are yours.
+    match /{path=**}/members/{uid} {
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    match /teams/{teamId} {
+      allow read: if isMember(teamId);
+      // Anyone signed in can start a team; they bootstrap themselves as head (see members).
+      allow create: if signedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 120;
+      allow update: if isHead(teamId) && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if false;
+
+      match /members/{uid} {
+        allow read: if isMember(teamId);
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['uid', 'role', 'side', 'name', 'email', 'inviteCode', 'joinedAt'])
+          && request.resource.data.uid == uid
+          && validRole(request.resource.data.role)
+          && validSide(request.resource.data.get('side', null))
+          && (founder(teamId) || acceptingInvite(teamId, request.resource.data));
+        // Only the head coach changes roles or removes staff. Nobody promotes themselves.
+        allow update: if isHead(teamId) && validRole(request.resource.data.role) && validSide(request.resource.data.get('side', null))
+          && request.resource.data.uid == resource.data.uid;
+        allow delete: if isHead(teamId);
+      }
+
+      // The team's creator, in the same batch that creates the team, makes themselves head.
+      function founder(teamId) {
+        return request.resource.data.role == 'head'
+          && existsAfter(/databases/$(database)/documents/teams/$(teamId))
+          && getAfter(/databases/$(database)/documents/teams/$(teamId)).data.createdBy == request.auth.uid;
+      }
+
+      // Joining needs a real, unused, unexpired invite for exactly this role, which this same
+      // transaction marks as used by this user.
+      function acceptingInvite(teamId, m) {
+        let code = m.get('inviteCode', '');
+        let path = /databases/$(database)/documents/teams/$(teamId)/invites/$(code);
+        return code is string && code.size() > 0
+          && exists(path)
+          && get(path).data.usedBy == null
+          && get(path).data.expiresAt > request.time
+          && get(path).data.role == m.role
+          && get(path).data.get('side', null) == m.get('side', null)
+          && (get(path).data.get('email', null) == null
+              || (request.auth.token.email != null && get(path).data.email == request.auth.token.email.lower()))
+          && getAfter(path).data.usedBy == request.auth.uid;
+      }
+
+      match /invites/{code} {
+        // The code is the secret: anyone signed in who has the link can look at that one invite.
+        allow get: if signedIn();
+        allow list: if isHead(teamId);
+        allow create: if isHead(teamId)
+          && request.resource.data.createdBy == request.auth.uid
+          && validRole(request.resource.data.role)
+          && validSide(request.resource.data.get('side', null))
+          && request.resource.data.usedBy == null
+          && request.resource.data.expiresAt is timestamp
+          && code.size() >= 8;
+        allow update: if isHead(teamId) || redeeming(teamId, code);
+        allow delete: if isHead(teamId);
+      }
+
+      // The only change a non-head may make to an invite: stamp it used, while creating their member doc.
+      function redeeming(teamId, code) {
+        let memberPathAfter = /databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid);
+        return signedIn()
+          && resource.data.usedBy == null
+          && resource.data.expiresAt > request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedAt'])
+          && request.resource.data.usedBy == request.auth.uid
+          && request.resource.data.usedAt == request.time
+          && existsAfter(memberPathAfter)
+          && getAfter(memberPathAfter).data.role == resource.data.role
+          && getAfter(memberPathAfter).data.get('inviteCode', '') == code;
+      }
+
+      match /records/{recordId} {
+        allow read: if canRead(teamId, resource.data.kind);
+        allow create: if validRecord(teamId, recordId)
+          && canWrite(teamId, request.resource.data.kind, request.resource.data.side);
+        // You need permission for the document as it was AND as it will be (no moving a play to a side you don't own).
+        allow update: if validRecord(teamId, recordId)
+          && request.resource.data.kind == resource.data.kind
+          && canWrite(teamId, resource.data.kind, resource.data.side)
+          && canWrite(teamId, request.resource.data.kind, request.resource.data.side);
+        allow delete: if false;
+      }
+
+      function validRecord(teamId, recordId) {
+        let r = request.resource.data;
+        return r.keys().hasOnly(['kind', 'id', 'side', 'data', 'deleted', 'updatedAt', 'updatedBy'])
+          && validKind(r.kind)
+          && r.id is string
+          && recordId == r.kind + '__' + r.id
+          && validSide(r.side)
+          // plays and depth charts carry their side; it has to be the one inside the document
+          && (!(r.kind in ['play', 'depth']) || (r.side != null && r.data.get('side', null) == r.side))
+          && r.data is map
+          && r.deleted is bool
+          && r.updatedAt == request.time
+          && r.updatedBy == request.auth.uid;
+      }
+    }
+  }
+}

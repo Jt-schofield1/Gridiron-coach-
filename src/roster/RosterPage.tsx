@@ -6,6 +6,7 @@ import { db, uid } from '../data/db'
 import { topLevel, type Level, type Player } from '../data/types'
 import { useApp } from '../app/store'
 import { Button, Chip, Field, Group, inputCls, Jersey, Slab, Segmented, spring } from '../ui/kit'
+import { useRole } from '../sync/useRole'
 import { planImport, type ImportRow } from './importRoster'
 import { Modal } from './Modal'
 
@@ -23,6 +24,7 @@ export default function RosterPage() {
   const [pos, setPos] = useState<string | null>(null)
   const [status, setStatus] = useState<Player['status'] | 'all'>('all')
   const [edit, setEdit] = useState<Player | null>(null)
+  const editable = useRole().can('player')
   const [importing, setImporting] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const all = useMemo(() => players ?? [], [players])
@@ -50,7 +52,7 @@ export default function RosterPage() {
             {filtered && <span>({list.length} shown)</span>}
           </p>
         </div>
-        {all.length > 0 && (
+        {all.length > 0 && editable && (
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="line" onClick={() => setImporting(true)}><Upload size={18} />Import</Button>
             <Slab onClick={add}><Plus size={18} />Add player</Slab>
@@ -63,10 +65,10 @@ export default function RosterPage() {
           <Users className="size-14 text-muted" strokeWidth={1.6} aria-hidden />
           <h2 className="mt-4 font-display text-5xl">Bring in your roster</h2>
           <p className="mt-2 max-w-lg text-muted">Paste it from Excel, Google Sheets or a Hudl export, or pick a CSV file. You check every row before anything is saved.</p>
-          <div className="mt-6 flex flex-wrap items-center gap-4">
+          {editable && <div className="mt-6 flex flex-wrap items-center gap-4">
             <Slab onClick={() => setImporting(true)}><Upload size={18} />Import roster</Slab>
             <Button variant="line" onClick={add}><Plus size={18} />Add one player</Button>
-          </div>
+          </div>}
         </div>
       ) : (
         <>
@@ -114,7 +116,7 @@ export default function RosterPage() {
       )}
 
       <AnimatePresence>
-        {edit && <PlayerSheet key="edit" p={edit} levels={team.levels} onClose={() => setEdit(null)} />}
+        {edit && <PlayerSheet key="edit" p={edit} levels={team.levels} readOnly={!editable} onClose={() => setEdit(null)} />}
         {importing && <ImportSheet key="import" existing={all} levels={team.levels} onClose={() => setImporting(false)}
           onDone={(msg) => { setImporting(false); setToast(msg); setTimeout(() => setToast(null), 6000) }} />}
       </AnimatePresence>
@@ -130,7 +132,7 @@ export default function RosterPage() {
   )
 }
 
-function PlayerSheet({ p, levels, onClose }: { p: Player; levels: Level[]; onClose: () => void }) {
+function PlayerSheet({ p, levels, readOnly, onClose }: { p: Player; levels: Level[]; readOnly: boolean; onClose: () => void }) {
   const [f, setF] = useState(p)
   const save = async () => { await db.players.put({ ...f, id: f.id || uid() }); onClose() }
   const del = async () => { if (f.id) await db.players.delete(f.id); onClose() }
@@ -138,8 +140,10 @@ function PlayerSheet({ p, levels, onClose }: { p: Player; levels: Level[]; onClo
   return (
     <Modal title={title} onClose={onClose} testId="player-dialog"
       heading={<><Jersey n={f.number} size="lg" layoutId={p.id ? `num-${p.id}` : undefined} /><h2 className="min-w-0 flex-1 line-clamp-2 font-display text-4xl leading-[.95] [overflow-wrap:anywhere]">{title}</h2></>}
-      footer={<>{p.id ? <Button variant="ghost" onClick={del}>Remove</Button> : <span />}<Slab onClick={save} disabled={!f.first && !f.last}>Save player</Slab></>}>
-      <div className="grid grid-cols-2 gap-3">
+      footer={readOnly
+        ? <p className="text-sm text-muted">Your role can view the roster. The head coach, position coaches and assistants keep it up to date.</p>
+        : <>{p.id ? <Button variant="ghost" onClick={del}>Remove</Button> : <span />}<Slab onClick={save} disabled={!f.first && !f.last}>Save player</Slab></>}>
+      <fieldset disabled={readOnly} className="grid grid-cols-2 gap-3 disabled:opacity-90">
         <Field label="First"><input className={inputCls} value={f.first} onChange={(e) => setF({ ...f, first: e.target.value })} /></Field>
         <Field label="Last"><input className={inputCls} value={f.last} onChange={(e) => setF({ ...f, last: e.target.value })} /></Field>
         <Field label="Number"><input className={inputCls} inputMode="numeric" value={f.number ?? ''} onChange={(e) => setF({ ...f, number: e.target.value ? +e.target.value : undefined })} /></Field>
@@ -149,7 +153,7 @@ function PlayerSheet({ p, levels, onClose }: { p: Player; levels: Level[]; onClo
         <div className="col-span-2"><Group label="Availability">
           <div className="flex flex-wrap gap-2">{STATUS.map((s) => <Chip key={s} on={f.status === s} onClick={() => setF({ ...f, status: s })}><span className="capitalize">{s}</span></Chip>)}</div>
         </Group></div>
-      </div>
+      </fieldset>
     </Modal>
   )
 }
