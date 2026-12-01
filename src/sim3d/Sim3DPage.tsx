@@ -251,6 +251,9 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const [allRoutes, setAllRoutes] = useState(false)
   const [quiz, setQuiz] = useState<Quiz | null>(null)
   const [dpr, setDpr] = useState<[number, number]>([1, 2])
+  // Lite mode for devices that can't keep up (software WebGL, weak GPUs): no crowd, no shadows, 1x pixels.
+  // The ~900k-triangle crowd dominates the frame; the players and the play itself are unchanged.
+  const [lite, setLite] = useState(false)
   const fpsRef = useRef(0)
   const customCam = useRef<CustomCam | null>(null)
   const [, setCamTick] = useState(0)
@@ -351,15 +354,19 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
     <div className="relative h-full min-h-[560px] w-full touch-none select-none overflow-hidden bg-ink">
       <Canvas
         frameloop={playing ? 'always' : 'demand'}
-        shadows={{ type: THREE.PCFSoftShadowMap }}
+        shadows={lite ? false : { type: THREE.PCFSoftShadowMap }}
         dpr={dpr}
         gl={{ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }}
         camera={{ fov: 45, near: 0.5, far: 1500, position: [60, 30, 10] }}
-        onCreated={({ gl }) => { gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05 }}
+        onCreated={({ gl }) => {
+          gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1.05
+          if (isSoftwareRenderer(gl)) { setLite(true); setDpr([1, 1]) }
+        }}
         onPointerMissed={() => { if (!quiz) setSelected(-1) }}
       >
         <KeepAwake token={++renders.current} />
-        <PerformanceMonitor onDecline={() => setDpr([1, 1.25])} onIncline={() => setDpr([1, 2])} />
+        <PerformanceMonitor onDecline={() => setDpr([1, 1.25])} onIncline={() => { if (!lite) setDpr([1, 2]) }}
+          flipflops={3} onFallback={() => { setLite(true); setDpr([1, 1]) }} />
         <fog attach="fog" args={['#1a1d2a', 140, 520]} />
         <SceneCtx.Provider value={shared}>
           <Driver pb={pb} sim={sim} fpsRef={fpsRef} quizArmed={quiz?.phase === 'armed'}
@@ -368,7 +375,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           <Lights pb={pb} sim={sim} />
           <Sky />
           <group position={[0, 0, sim.los - 50]}>
-            <Stadium colors={colors} teamName={teamName} fontReady={fontReady} />
+            <Stadium colors={colors} teamName={teamName} fontReady={fontReady} crowd={!lite} />
           </group>
           <Physics paused timeStep={1 / 60} gravity={[0, -10.73, 0]}>
             <TacklePhysics />
@@ -473,4 +480,12 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
       </Overlay>
     </div>
   )
+}
+
+/** Software rasterisers (SwiftShader, llvmpipe) can't draw the full stadium at a usable frame rate. */
+function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
+  const ctx = gl.getContext()
+  const ext = ctx.getExtension('WEBGL_debug_renderer_info')
+  const name = String(ext ? ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER))
+  return /swiftshader|llvmpipe|softpipe|software/i.test(name)
 }
