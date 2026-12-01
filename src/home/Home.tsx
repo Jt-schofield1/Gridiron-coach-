@@ -1,11 +1,14 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { motion } from 'motion/react'
 import { Link } from 'react-router'
-import { AlertTriangle, ArrowUpRight } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, LayoutGrid } from 'lucide-react'
 import { db } from '../data/db'
 import { useApp } from '../app/store'
+import { nameList } from '../data/labels'
 import type { Play } from '../playbook/model'
-import { spring } from '../ui/kit'
+import { SlabLink, spring } from '../ui/kit'
+
+const MotionLink = motion.create(Link)
 
 type Mod = { goal: string; to: string; title: string; body: string; art: 'play' | 'sim' | 'film' | 'depth' | 'roster' }
 const MODS: Mod[] = [
@@ -23,8 +26,10 @@ function greeting() {
 
 export default function Home() {
   const team = useApp((s) => s.team)!
-  const players = useLiveQuery(() => db.players.toArray(), []) ?? []
-  const plays = useLiveQuery(() => db.plays.toArray(), []) ?? []
+  const playersQ = useLiveQuery(() => db.players.toArray(), [])
+  const playsQ = useLiveQuery(() => db.plays.toArray(), [])
+  const players = playersQ ?? [], plays = playsQ ?? []
+  const loaded = playersQ !== undefined && playsQ !== undefined
   const staff = useLiveQuery(() => db.staff.count(), []) ?? 0
   const hurt = players.filter((p) => p.status !== 'active')
   const priority = MODS.filter((m) => team.goals.includes(m.goal))
@@ -42,9 +47,10 @@ export default function Home() {
           <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, Coach {last}.</h1>
         </div>
       </header>
-      <dl className="mt-3 flex flex-wrap">
+      {/* 2x2 below lg (no lone item wrapping onto its own row), one broadcast strip from lg up. */}
+      <dl className="mt-3 ml-2 grid max-w-md grid-cols-2 gap-x-4 gap-y-2 lg:ml-0 lg:flex lg:max-w-none lg:gap-0">
         {[['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]].map(([k, v], i) => (
-          <div key={k} className={`flex items-baseline gap-2 py-2 pr-7 pl-5 ${i % 2 ? 'bg-surface-2' : 'bg-surface'} -skew-x-12 border-y border-line first:border-l last:border-r`}>
+          <div key={k} className={`flex items-baseline gap-2 py-2 pr-7 pl-5 ${i % 2 ? 'bg-surface-2' : 'bg-surface'} -skew-x-12 border border-line lg:border-x-0 lg:first:border-l lg:last:border-r`}>
             <dd className="skew-x-12 font-jersey text-3xl">{v}</dd><dt className="skew-x-12 font-semibold text-muted">{k}</dt>
           </div>
         ))}
@@ -53,14 +59,16 @@ export default function Home() {
       {hurt.length > 0 && (
         <Link to="/depth" className="mt-6 flex items-center gap-3 border-l-4 border-secondary bg-surface py-3 pr-4 pl-4">
           <AlertTriangle className="shrink-0 text-secondary-text" />
-          <span className="flex-1"><b>{hurt.map((p) => `${p.first} ${p.last}`).slice(0, 3).join(', ')}</b> {hurt.length > 1 ? 'are' : 'is'} not fully available. Check the depth chart.</span>
+          <span className="flex-1"><b>{nameList(hurt.map((p) => `${p.first} ${p.last}`))}</b> {hurt.length > 1 ? 'are' : 'is'} not fully available. Check the depth chart.</span>
         </Link>
       )}
 
+      {loaded && (players.length === 0 || plays.length === 0) && <NextStep players={players.length} plays={plays.length} />}
+
       <section className="mt-10 grid gap-6 lg:grid-cols-2" aria-label="Your priorities">
         {featured.map((m) => (
-          <Link key={m.to} to={m.to} className="group block">
-            <motion.article whileTap={{ scale: 0.985 }} transition={spring} className="cut relative border-t-4 border-primary bg-surface">
+          <MotionLink key={m.to} to={m.to} whileTap={{ scale: 0.985 }} transition={spring} className="group block">
+            <article className="cut relative border-t-4 border-primary bg-surface">
               <div className="h-52 overflow-hidden border-b border-line bg-surface-2"><Art kind={m.art} play={samplePlay} /></div>
               <div className="flex items-start gap-4 p-6">
                 <div className="flex-1">
@@ -69,8 +77,8 @@ export default function Home() {
                 </div>
                 <ArrowUpRight className="mt-1 text-primary-text transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
               </div>
-            </motion.article>
-          </Link>
+            </article>
+          </MotionLink>
         ))}
       </section>
 
@@ -88,9 +96,32 @@ export default function Home() {
   )
 }
 
+/** No dead ends: when the program is missing players or plays, the next step is the first thing on Home. */
+function NextStep({ players, plays }: { players: number; plays: number }) {
+  const roster = players === 0
+  return (
+    <section aria-labelledby="next-step" className="cut mt-8 flex flex-wrap items-center gap-x-10 gap-y-5 border-t-4 border-primary bg-surface p-6 md:p-8">
+      <div className="min-w-0 flex-1 basis-80">
+        <h2 id="next-step" className="font-display text-4xl md:text-5xl">{roster ? 'Get your roster in' : 'Draw your first play'}</h2>
+        <p className="mt-2 max-w-lg text-muted">{roster
+          ? 'Paste it from a spreadsheet or add players one at a time. Depth charts build themselves from it.'
+          : 'Sketch it once on the whiteboard. The wristband card, call sheet and 3D rep all come from that drawing.'}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <SlabLink to={roster ? '/roster' : '/playbook'}>{roster ? 'Add your roster' : 'Open the playbook'}</SlabLink>
+        {roster && plays === 0 && (
+          <Link to="/playbook" className="inline-flex min-h-11 items-center gap-2 font-semibold text-primary-text underline-offset-4 hover:underline">
+            <LayoutGrid size={18} />Or draw a play first
+          </Link>
+        )}
+      </div>
+    </section>
+  )
+}
+
 /** Small illustrations drawn from the subject itself, using real team data where possible. */
 function Art({ kind, play }: { kind: Mod['art']; play?: Play }) {
-  if (kind === 'play' && play) return <PlaySketch play={play} />
+  if (kind === 'play') return play ? <PlaySketch play={play} /> : <BlankBoard />
   if (kind === 'sim') return (
     <svg viewBox="0 0 400 200" className="size-full" aria-hidden>
       {Array.from({ length: 11 }, (_, i) => {
@@ -114,6 +145,22 @@ function Art({ kind, play }: { kind: Mod['art']; play?: Play }) {
     </svg>
   )
   return <div className="size-full" />
+}
+
+/** No plays yet: a clean whiteboard with just the line of scrimmage and an offensive front waiting for routes. */
+function BlankBoard() {
+  const xs = [-2, -1, 0, 1, 2].map((i) => 200 + i * 26)
+  return (
+    <svg viewBox="0 0 400 200" className="size-full" role="img" aria-label="Empty play diagram">
+      <line x1="0" x2="400" y1="104" y2="104" stroke="var(--border)" strokeWidth="2" strokeDasharray="8 6" />
+      {xs.map((x, i) => i === 2
+        ? <rect key={x} x={x - 7} y={111} width="14" height="14" fill="var(--surface)" stroke="var(--muted)" strokeWidth="2.5" />
+        : <circle key={x} cx={x} cy={118} r="7.5" fill="var(--surface)" stroke="var(--muted)" strokeWidth="2.5" />)}
+      <circle cx="200" cy="150" r="7.5" fill="var(--surface)" stroke="var(--muted)" strokeWidth="2.5" />
+      <path d="M200 140 L200 60" stroke="var(--primary-text)" strokeWidth="2.5" strokeDasharray="5 6" fill="none" />
+      <text x="16" y="186" fontFamily="Archivo Variable" fontWeight="700" fontSize="15" fill="var(--muted)">Your first play goes here</text>
+    </svg>
+  )
 }
 
 function PlaySketch({ play }: { play: Play }) {
