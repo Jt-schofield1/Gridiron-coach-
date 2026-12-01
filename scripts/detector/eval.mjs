@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/**
+ * Accuracy + speed check for the film-room player detector, outside the browser
+ * but with the browser's code path: the same model files (src/film/ai/models.ts),
+ * the same resize/normalise (toTensor) and decode (decodeDetr) from
+ * src/film/ai/preprocess.ts, on onnxruntime-web's WASM backend in Node.
+ *
+ *   node scripts/detector/eval.mjs --coco=DIR/_annotations.coco.json --name=set \
+ *     [--tiers=fast,balanced,accurate] [--norms=imagenet,none] [--threads=1] [--limit=N] \
+ *     [--cache=/tmp/models] [--out=results.json] [--proposals=N]
+ *
+ * Images are scaled to at most 960 px wide first, like the film pipeline (detectWidth).
+ * Ground truth = every COCO category except balls and Roboflow's root category.
+ * Prints one `RESULT {json}` line per tier x normalisation; --out also writes them to a file.
+ * --proposals=N prints the first N images as base64 JPEGs with numbered boxes (for hand-checking labels).
+ *
+ * Needs Node >= 22.18 (runs the .ts sources with type stripping) and `sharp` (Apache-2.0),
+ * which CI installs with `npm i --no-save sharp`.
+ */
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
+import * as ort from 'onnxruntime-web'
+import sharp from 'sharp'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const { TIERS, modelUrl } = await import(join(root, 'src/film/ai/models.ts'))
+const { toTensor, decodeDetr, IMAGENET_MEAN, IMAGENET_STD, COCO91_CLASSMAP, COCO80_CLASSMAP } = await import(join(root, 'src/film/ai/preprocess.ts'))
+
+const arg = (k, d) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=').slice(1).join('=') ?? d
+const cocoPath = arg('coco')
+if (!cocoPath) throw new Error('--coco=path/to/_annotations.coco.json is required')
+const setName = arg('name', 'set')
+const tiers = arg('tiers', 'fast,balanced,accurate').split(',')
+const norms = arg('norms', 'imagenet').split(',')
+const threads = Number(arg('threads', '1'))
+const limit = Number(arg('limit', '0'))
+const cacheDir = arg('cache', '/tmp/models')
+const proposals = Number(arg('proposals', '0'))
+const DETECT_WIDTH = 960
+const IOU = 0.5
+const THRESHOLDS = [0.25, 0.35, 0.5]
+const APP_THRESHOLD = 0.35
+
+ort.env.wasm.numThreads = threads
+
+// ---------- data
+const coco = JSON.parse(readFileSync(cocoPath, 'utf8'))
+const imgDir = dirname(cocoPath)
+const ignoreCat = new Set(coco.categories.filter((c) => /^(football|ball|sports ball)$/i.test(c.name) || c.supercategory === 'none').map((c) => c.id))
+const gtByImage = new Map()
+for (const a of coco.annotations) {
+  if (ignoreCat.has(a.category_id) || a.iscrowd) continue
+  const arr = gtByImage.get(a.image_id) ?? []
+  arr.push(a.bbox) // x, y, w, h in original pixels
+  gtByImage.set(a.image_id, arr)
+}
+let images = coco.images.filter((im) => existsSync(join(imgDir, im.file_name)))
+if (limit) images = images.slice(0, limit)
+
+async function loadImage(im) {
+  const scale = Math.min(1, DETECT_WIDTH / im.width)
+  const width = Math.round(im.width * scale)
+  const height = Math.round(im.height * scale)
+  const { data } = await sharp(join(imgDir, im.file_name)).rotate().resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const gt = (gtByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
+  return { px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt }
+}
+
+// ---------- models
+async function modelFile(tier) {
+  const url = modelUrl(tier)
+  const file = join(cacheDir, `${tier.repo.replace('/', '__')}__${tier.file.replace(/\//g, '_')}`)
+  if (existsSync(file) && statSync(file).size === tier.bytes) return file
+  mkdirSync(cacheDir, { recursive: true })
+  const t0 = Date.now()
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`)
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(file))
+  const size = statSync(file).size
+  console.error(`downloaded ${url} ${(size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+  if (size !== tier.bytes) throw new Error(`size mismatch for ${url}: got ${size}, catalogue says ${tier.bytes}`)
+  return file
+}
+
+// ---------- metrics
+const iou = (a, b) => {
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+  const i = ix * iy
+  return i / (a.w * a.h + b.w * b.h - i || 1)
+}
+
+/** Greedy score-ordered matching at IoU >= 0.5. Returns per-prediction TP flags (sorted by score). */
+function match(preds, gt) {
+  const used = new Array(gt.length).fill(false)
+  return [...preds].sort((a, b) => b.score - a.score).map((p) => {
+    let best = -1
+    let bestIou = IOU
+    gt.forEach((g, i) => {
+      if (used[i]) return
+      const v = iou(p, g)
+      if (v >= bestIou) { bestIou = v; best = i }
+    })
+    if (best >= 0) used[best] = true
+    return { score: p.score, tp: best >= 0 }
+  })
+}
+
+function summarise(perImage, nGt) {
+  const all = perImage.flat().sort((a, b) => b.score - a.score)
+  const at = {}
+  for (const t of THRESHOLDS) {
+    const kept = all.filter((p) => p.score >= t)
+    const tp = kept.filter((p) => p.tp).length
+    at[t] = { recall: nGt ? tp / nGt : 0, precision: kept.length ? tp / kept.length : 0, tp, fp: kept.length - tp, fn: nGt - tp }
+  }
+  // AP50: all-point interpolated area under the precision/recall curve.
+  let tp = 0
+  const pr = all.map((p, i) => { if (p.tp) tp++; return { r: tp / (nGt || 1), p: tp / (i + 1) } })
+  let ap = 0
+  let prevR = 0
+  for (let i = 0; i < pr.length; i++) {
+    const pMax = Math.max(...pr.slice(i).map((x) => x.p))
+    ap += (pr[i].r - prevR) * pMax
+    prevR = pr[i].r
+  }
+  return { at, ap50: ap }
+}
+
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0 }
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0)
+
+async function drawProposals(im, boxes, gt) {
+  const W = 1024
+  const s = Math.min(1, W / im.width)
+  const svg = `<svg width="${Math.round(im.width * s)}" height="${Math.round(im.height * s)}" xmlns="http://www.w3.org/2000/svg">${gt.map((g) =>
+    `<rect x="${g.x * s}" y="${g.y * s}" width="${g.w * s}" height="${g.h * s}" fill="none" stroke="#00ff66" stroke-width="2" stroke-dasharray="4 3"/>`).join('')}${boxes.map((b, i) =>
+    `<rect x="${b.x * s}" y="${b.y * s}" width="${b.w * s}" height="${b.h * s}" fill="none" stroke="#ff2a6d" stroke-width="2"/><text x="${b.x * s + 2}" y="${b.y * s + 13}" font-size="14" font-family="sans-serif" font-weight="bold" fill="#ffee00" stroke="#000" stroke-width="0.6">${i}</text>`).join('')}</svg>`
+  const buf = await sharp(join(imgDir, im.file_name)).rotate().resize(Math.round(im.width * s)).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 72 }).toBuffer()
+  return buf.toString('base64')
+}
+
+// ---------- run
+const results = []
+const nGt = images.reduce((s, im) => s + (gtByImage.get(im.id)?.length ?? 0), 0)
+console.error(`${setName}: ${images.length} images, ${nGt} labelled people, threads=${threads}`)
+const loaded = []
+for (const im of images) loaded.push({ im, ...(await loadImage(im)) })
+
+for (const tierId of tiers) {
+  const tier = TIERS[tierId]
+  const file = await modelFile(tier)
+  const t0 = Date.now()
+  const session = await ort.InferenceSession.create(file, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' })
+  const createMs = Date.now() - t0
+  const inName = session.inputNames.includes('pixel_values') ? 'pixel_values' : session.inputNames[0]
+  const boxName = session.outputNames.find((n) => n === 'dets' || n === 'pred_boxes') ?? session.outputNames[0]
+  const logitName = session.outputNames.find((n) => n === 'labels' || n === 'logits') ?? session.outputNames[1]
+  const S = tier.inputSize
+  const buf = new Float32Array(3 * S * S)
+  for (const norm of norms) {
+    const mean3 = norm === 'imagenet' ? IMAGENET_MEAN : [0, 0, 0]
+    const std3 = norm === 'imagenet' ? IMAGENET_STD : [1, 1, 1]
+    const perImage = []
+    const runMs = []
+    const preMs = []
+    let shown = 0
+    for (let k = 0; k < loaded.length; k++) {
+      const { im, px, gt } = loaded[k]
+      const a = performance.now()
+      toTensor(px, S, mean3, std3, buf)
+      const b = performance.now()
+      const out = await session.run({ [inName]: new ort.Tensor('float32', buf, [1, 3, S, S]) })
+      const c = performance.now()
+      if (k >= 2 || loaded.length <= 2) { preMs.push(b - a); runMs.push(c - b) } // first two runs are warm-up
+      const bx = out[boxName]
+      const lg = out[logitName]
+      const C = lg.dims[2]
+      const map = C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP
+      const preds = decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player')
+      perImage.push(match(preds, gt))
+      if (shown < proposals) {
+        shown++
+        const shownBoxes = preds.filter((p) => p.score >= 0.2).sort((p, q) => q.score - p.score)
+        const sc = im.width / px.width
+        const big = shownBoxes.map((p) => ({ x: p.x * sc, y: p.y * sc, w: p.w * sc, h: p.h * sc, score: p.score }))
+        console.log(`PROPOSALS ${JSON.stringify({ file: im.file_name, width: im.width, height: im.height, boxes: big.map((p) => [Math.round(p.x), Math.round(p.y), Math.round(p.w), Math.round(p.h), +p.score.toFixed(2)]) })}`)
+        console.log(`IMG ${im.file_name} ${await drawProposals(im, big, gt.map((g) => ({ x: g.x * sc, y: g.y * sc, w: g.w * sc, h: g.h * sc })))}`)
+      }
+    }
+    const sum = summarise(perImage, nGt)
+    const r = {
+      set: setName, images: loaded.length, people: nGt, tier: tierId, model: tier.model, inputSize: S, norm, threads,
+      ap50: +sum.ap50.toFixed(4),
+      at: Object.fromEntries(Object.entries(sum.at).map(([t, v]) => [t, { ...v, recall: +v.recall.toFixed(4), precision: +v.precision.toFixed(4) }])),
+      app: { threshold: APP_THRESHOLD, ...sum.at[APP_THRESHOLD] },
+      ms: { run: +median(runMs).toFixed(1), runMean: +mean(runMs).toFixed(1), preprocess: +median(preMs).toFixed(1), createSession: createMs },
+      node: process.version, cpu: (await import('node:os')).cpus()[0]?.model,
+    }
+    results.push(r)
+    console.log(`RESULT ${JSON.stringify(r)}`)
+  }
+  await session.release()
+}
+const out = arg('out')
+if (out) writeFileSync(out, JSON.stringify(results, null, 1))
