@@ -551,12 +551,13 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         reach(g.p, 'L', H.contact, pole, w)
         break
       case 'sides':
+        // elbows down and back, close to the ribs
         H.contact.copy(c).addScaledVector(H.right, R)
-        pole.copy(H.right).addScaledVector(H.up, -0.8).addScaledVector(H.fwd, -0.3).normalize()
+        pole.copy(H.right).multiplyScalar(0.5).addScaledVector(H.up, -1).addScaledVector(H.fwd, -0.6).normalize()
         reach(g.p, 'R', H.contact, pole, w)
         frame(g.p)
         H.contact.copy(c).addScaledVector(H.right, -R)
-        pole.copy(H.right).multiplyScalar(-1).addScaledVector(H.up, -0.8).addScaledVector(H.fwd, -0.3).normalize()
+        pole.copy(H.right).multiplyScalar(-0.5).addScaledVector(H.up, -1).addScaledVector(H.fwd, -0.6).normalize()
         reach(g.p, 'L', H.contact, pole, w)
         break
       case 'clamp': {
@@ -647,6 +648,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
 
   const lastT = useRef(Number.NaN)
   useFrame(() => {
+    const t0 = import.meta.env.DEV ? performance.now() : 0
     const t = pb.t
     // scrubbing / restarts: foot locks restart from the animated pose
     const jumped = pb.jumped || !(Math.abs(t - lastT.current) < 0.1)
@@ -782,9 +784,15 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
     planAt(exchanges, t, ballHolder, (k) => chestW[k], plan)
     H.done.clear()
     handsOnBall(plan, t)
-    if (import.meta.env.DEV) Object.assign(window, { __players: players }); (window as unknown as { __plan: unknown }).__plan = { ...plan, grips: plan.grips.map((g) => ({ ...g })), on: ballPose.on, done: [...H.done] }
+    // dev / e2e only: inspect the rig, the ball and the hands plan (e2e/sim-hands.spec.ts)
+    if (import.meta.env.DEV) Object.assign(window, { __players: players, __ballPose: ballPose, __plan: plan })
     Object.values(meshes).forEach((m) => { m.instanceMatrix.needsUpdate = true })
     if (pickMesh.current) pickMesh.current.instanceMatrix.needsUpdate = true
+    if (import.meta.env.DEV) {
+      // dev / e2e: CPU time of the whole rig update per frame (ms), smoothed
+      const w = window as unknown as { __rigMs?: number }
+      w.__rigMs = (w.__rigMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05
+    }
   }, -4)
 
   const pickGeom = useMemo(() => new THREE.CylinderGeometry(0.75, 0.75, 2.2, 10), [])
