@@ -26,10 +26,11 @@ import athleteUrl from './assets/athlete.glb?url'
 import { FLAG, hash01, samplePlayer, type PlayerSample } from './sim'
 import { headingToRotY, useScene } from './context'
 import type { Kit, TeamColors } from './kit'
-import { ARMS, THROW, buildAuthoredClips } from './rig/clips'
+import { ARMS, buildAuthoredClips } from './rig/clips'
 import { BONES, BONE_KEYS, poseToLocal, readRest, type BoneKey, type Pose, type RestInfo } from './rig/pose'
 import { CH, NCH, STANCE_IDS, bakeAnimTracks, readTrack } from './rig/animTrack'
 import { bodyBulk, bodyScale } from './rig/gait'
+import { rotateWorld, twoBoneIK } from './rig/ik'
 import { REGION, bodyRegions, buildGear } from './rig/gear'
 
 const M2Y = 1 / 0.9144 // the rig is modelled in metres, the world is in yards
@@ -51,12 +52,32 @@ interface Shared {
 
 /** Bones each overlay is allowed to override. */
 const ARM_BONES: Record<'L' | 'R', BoneKey[]> = { L: ['armL', 'foreL', 'handL'], R: ['armR', 'foreR', 'handR'] }
-const THROW_BONES: BoneKey[] = ['armL', 'foreL', 'handL', 'armR', 'foreR', 'handR', 'spine1', 'spine2', 'spine3', 'neck']
+const THROW_BONES: BoneKey[] = ['clavL', 'armL', 'foreL', 'handL', 'clavR', 'armR', 'foreR', 'handR', 'spine1', 'spine2', 'spine3', 'neck', 'head']
 
 function pick(q: Record<BoneKey, THREE.Quaternion>, keys: BoneKey[]) {
   const o: Partial<Record<BoneKey, THREE.Quaternion>> = {}
   for (const k of keys) o[k] = q[k]
   return o
+}
+
+/** Sample a clip's bone-local rotations for some bones at n evenly spaced times. */
+function sampleUpper(template: THREE.Object3D, clip: THREE.AnimationClip, keys: BoneKey[], info: RestInfo, n: number) {
+  const mixer = new THREE.AnimationMixer(template)
+  const act = mixer.clipAction(clip)
+  act.play()
+  const out: { u: number; q: Partial<Record<BoneKey, THREE.Quaternion>> }[] = []
+  for (let k = 0; k <= n; k++) {
+    act.time = (clip.duration * k) / n
+    mixer.update(0)
+    const q: Partial<Record<BoneKey, THREE.Quaternion>> = {}
+    for (const b of keys) q[b] = info.bones[b].quaternion.clone()
+    out.push({ u: k / n, q })
+  }
+  mixer.stopAllAction()
+  mixer.uncacheRoot(template)
+  for (const b of BONE_KEYS) info.bones[b].quaternion.copy(info.restLocal[b])
+  info.bones.hips.position.copy(info.hipsRest)
+  return out
 }
 
 function prepare(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }): Shared {
@@ -103,7 +124,11 @@ function prepare(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[
     punch: pick(loc(ARMS.punch), [...ARM_BONES.L, ...ARM_BONES.R]),
     loaded: pick(loc(ARMS.loaded), [...ARM_BONES.L, ...ARM_BONES.R]),
   }
-  const throwKeys = THROW.map(([u, p]) => ({ u, q: pick(loc(p), THROW_BONES) }))
+  // mocap throw (CMU 33_01), sampled into upper-body keys so it layers over any leg motion
+  const throwKeys = sampleUpper(template, clips.mc_throw, THROW_BONES, info, 45)
+  // the same capture can't play at two times at once: copies for the block chop and the ready stance
+  clips.mc_drive = clips.mc_jog.clone(); clips.mc_drive.name = 'mc_drive'
+  clips.mc_ready = clips.mc_shuffleR.clone(); clips.mc_ready.name = 'mc_ready'
   return { template, info, body, clips, boneNames: sk.bones.map((b) => b.name), boneInverses: sk.boneInverses, over, throwKeys }
 }
 
@@ -183,9 +208,12 @@ interface Player {
   kit: Kit
   scale: number
   qb: boolean
+  /** foot locks (world, yards) for planted feet; w = lock weight */
+  locks: { on: boolean; p: THREE.Vector3; w: number }[]
 }
 
-const LOOP_CLIPS = { idle: 'Idle_Loop', walk: 'Walk_Loop', jog: 'Jog_Fwd_Loop', sprint: 'Sprint_Loop', back: 'backpedal', shufL: 'shuffleL', shufR: 'shuffleR', kick: 'kickslide', drive: 'Push_Loop', wrap: 'wrap', laid: 'laid' } as const
+/** clip per locomotion channel (mc_* = motion capture, see ASSETS.md) */
+const LOOP_CLIPS = { idle: 'Idle_Loop', walk: 'Walk_Loop', jog: 'mc_jog', run: 'mc_run', sprint: 'mc_sprint', back: 'mc_backpedal', shufL: 'mc_shuffleL', shufR: 'mc_shuffleR', ready: 'mc_ready', drive: 'mc_drive', wrap: 'wrap', laid: 'laid' } as const
 
 function makePlayer(sh: Shared, kit: Kit, colors: THREE.Color[], bulk: number, scale: number, qb: boolean): Player {
   const root = cloneSkinned(sh.template)
@@ -218,7 +246,67 @@ function makePlayer(sh: Shared, kit: Kit, colors: THREE.Color[], bulk: number, s
     if (/f_(index|middle|ring|pinky)0[123]/.test(b.name)) b.rotateX(0.75)
     if (/thumb0[23]/.test(b.name)) b.rotateX(0.35)
   }
-  return { root, mesh, mixer, actions, bones, boneIdx, kit, scale, qb }
+  return { root, mesh, mixer, actions, bones, boneIdx, kit, scale, qb, locks: [0, 1].map(() => ({ on: false, p: new THREE.Vector3(), w: 0 })) }
+}
+
+// ------------------------------------------------------------------ feet
+
+const FOOT = {
+  a: new THREE.Vector3(), toe: new THREE.Vector3(), hip: new THREE.Vector3(), knee: new THREE.Vector3(), pole: new THREE.Vector3(),
+  fwd: new THREE.Vector3(), tgt: new THREE.Vector3(), d: new THREE.Vector3(), q: new THREE.Quaternion(),
+}
+const LEGS = [['thighL', 'shinL', 'footL', 'toeL'], ['thighR', 'shinR', 'footR', 'toeR']] as const
+
+/**
+ * Feet on the turf: crouch lowers the hips (the knees bend because the feet stay down), stride
+ * warp lengthens steps past the captured speed, and a planted foot is locked where it landed
+ * until the clip lifts it, so cleats don't skate during speed changes, turns and blends.
+ */
+function plantFeet(P: Player, ch: Float32Array, s: PlayerSample, jumped: boolean, hidden: boolean) {
+  if (hidden) return
+  const B = P.bones
+  const S = P.scale // world units (yards) per rig metre
+  // crouch: drop the hips along world up
+  const crouch = ch[CH.crouch]
+  if (crouch > 0.003) {
+    B.hips.getWorldPosition(FOOT.a)
+    FOOT.a.y -= crouch * S
+    B.hips.position.copy(B.hips.parent!.worldToLocal(FOOT.a))
+    B.hips.updateMatrixWorld(true)
+  }
+  const warp = ch[CH.warp]
+  const engagedOrStance = ch[CH.stance] > 0.5 || ch[CH.wrap] + ch[CH.laid] > 0.3
+  B.hips.getWorldPosition(FOOT.hip)
+  FOOT.fwd.set(0, 0, 1).applyQuaternion(P.root.quaternion)
+  for (let k = 0; k < 2; k++) {
+    const [th, sh, ft, to] = LEGS[k]
+    const L = P.locks[k]
+    if (jumped || engagedOrStance) { L.on = false; L.w = 0 }
+    B[ft].getWorldPosition(FOOT.a)
+    B[to].getWorldPosition(FOOT.toe)
+    // animated target: stride-warped about the hips' ground point, never below the turf
+    FOOT.tgt.copy(FOOT.a)
+    if (warp > 1.01) {
+      FOOT.d.subVectors(FOOT.a, FOOT.hip); FOOT.d.y = 0
+      FOOT.tgt.x = FOOT.hip.x + FOOT.d.x * warp
+      FOOT.tgt.z = FOOT.hip.z + FOOT.d.z * warp
+    }
+    const ankleH = 0.085 * S
+    if (FOOT.tgt.y < ankleH) FOOT.tgt.y = ankleH
+    // planted when the toe or heel is on the turf in the animated pose
+    const planted = !engagedOrStance && Math.min(FOOT.toe.y, FOOT.a.y - 0.07 * S) < 0.035 * S && s.speed > 0.3
+    if (planted && !L.on) { L.on = true; L.p.copy(FOOT.tgt) }
+    if (!planted) L.on = false
+    // lock blends in fast and out over ~6 frames; long reaches release it
+    L.w = L.on ? Math.min(1, L.w + 0.5) : Math.max(0, L.w - 0.18)
+    if (L.on && Math.hypot(L.p.x - FOOT.tgt.x, L.p.z - FOOT.tgt.z) > 0.45 * S) { L.on = false }
+    if (L.w > 0) { FOOT.tgt.x += (L.p.x - FOOT.tgt.x) * L.w; FOOT.tgt.z += (L.p.z - FOOT.tgt.z) * L.w }
+    if (FOOT.tgt.distanceToSquared(FOOT.a) < 1e-6) continue
+    // knee points ahead of the foot
+    B[sh].getWorldPosition(FOOT.knee)
+    FOOT.pole.copy(FOOT.knee).addScaledVector(FOOT.fwd, 0.5 * S)
+    twoBoneIK(B[th], B[sh], B[ft], FOOT.tgt, FOOT.pole)
+  }
 }
 
 // ------------------------------------------------------------------ component
@@ -315,8 +403,12 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
   }), [])
   const pickMesh = useRef<THREE.InstancedMesh>(null)
 
+  const lastT = useRef(Number.NaN)
   useFrame(() => {
     const t = pb.t
+    // scrubbing / restarts: foot locks restart from the animated pose
+    const jumped = pb.jumped || !(Math.abs(t - lastT.current) < 0.1)
+    lastT.current = t
     const ballHolder = sampleHolder(sim, t)
     for (let i = 0; i < n; i++) {
       const P = players[i]
@@ -334,7 +426,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         tmp.e.set(0, headingToRotY(sample.heading), 0, 'YXZ')
         P.root.quaternion.setFromEuler(tmp.e)
         // roll into the cut (about the facing direction, pivoting on the feet)
-        tmp.q.setFromAxisAngle(tmp.fwd, -ch[CH.roll] * DEG * 0.6)
+        tmp.q.setFromAxisAngle(tmp.fwd, -ch[CH.roll] * DEG * 0.5)
         P.root.quaternion.multiply(tmp.q)
       }
       P.root.scale.setScalar(P.scale)
@@ -355,11 +447,12 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       setW(LOOP_CLIPS.idle, ch[CH.idle], (Math.max(0, t - sim.tStart) + hash01(sim.players[i].key) * 2) % dur(LOOP_CLIPS.idle))
       setW(LOOP_CLIPS.walk, ch[CH.walk], ch[CH.phFwd] * dur(LOOP_CLIPS.walk))
       setW(LOOP_CLIPS.jog, ch[CH.jog], ch[CH.phFwd] * dur(LOOP_CLIPS.jog))
+      setW(LOOP_CLIPS.run, ch[CH.run], ch[CH.phFwd] * dur(LOOP_CLIPS.run))
       setW(LOOP_CLIPS.sprint, ch[CH.sprint], ch[CH.phFwd] * dur(LOOP_CLIPS.sprint))
-      setW(LOOP_CLIPS.back, ch[CH.back], ch[CH.phBack])
-      setW(LOOP_CLIPS.shufL, ch[CH.shufL], ch[CH.phShuf])
-      setW(LOOP_CLIPS.shufR, ch[CH.shufR], ch[CH.phShuf])
-      setW(LOOP_CLIPS.kick, ch[CH.kick], ch[CH.phKick])
+      setW(LOOP_CLIPS.back, ch[CH.back], ch[CH.phBack] * dur(LOOP_CLIPS.back))
+      setW(LOOP_CLIPS.shufL, ch[CH.shufL], ch[CH.phShufL] * dur(LOOP_CLIPS.shufL))
+      setW(LOOP_CLIPS.shufR, ch[CH.shufR], ch[CH.phShufR] * dur(LOOP_CLIPS.shufR))
+      setW(LOOP_CLIPS.ready, ch[CH.ready], 0)
       setW(LOOP_CLIPS.drive, ch[CH.drive], ch[CH.phDrive] * dur(LOOP_CLIPS.drive))
       setW(LOOP_CLIPS.wrap, ch[CH.wrap], 0)
       setW(LOOP_CLIPS.laid, ch[CH.laid], 0)
@@ -392,11 +485,13 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
             B[b].quaternion.copy(tmp.q2)
           }
         }
-        // lean with acceleration (pitch the spine) and look toward the ball
-        const lean = ch[CH.lean] * DEG
-        if (Math.abs(lean) > 0.002) {
-          tmp.ax.set(1, 0, 0).applyQuaternion(tmp.q.copy(shared.info.restWorldInv.spine1)) // char X in spine1's rest frame
-          B.spine1.quaternion.multiply(tmp.q2.setFromAxisAngle(tmp.ax.normalize(), lean))
+        // trunk pitch (backpedal: chin over toes; blocks: pads low and forward; burst off the ball)
+        const pitch = ch[CH.pitch] * DEG
+        if (Math.abs(pitch) > 0.002) {
+          P.root.updateMatrixWorld(true)
+          tmp.ax.set(1, 0, 0).applyQuaternion(P.root.quaternion) // the character's left = pitch axis
+          rotateWorld(B.spine1, tmp.q2.setFromAxisAngle(tmp.ax, -pitch * 0.6))
+          rotateWorld(B.spine2, tmp.q2.setFromAxisAngle(tmp.ax, -pitch * 0.4))
         }
         const yaw = ch[CH.headYaw] * DEG
         if (Math.abs(yaw) > 0.002) {
@@ -407,6 +502,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         }
       }
       P.root.updateMatrixWorld(true)
+      if (!ov) plantFeet(P, ch, sample, jumped, i === hidden)
 
       // ---- gear rides its bones (bone.matrixWorld * boneInverse, like skinning)
       const hide = i === hidden

@@ -3,7 +3,7 @@
  *
  * The sim gives positions / headings / flags at 60 Hz. Here every player gets, per frame:
  * blend weights for each clip, the phase of each gait cycle (advanced by distance travelled /
- * the clip's stride, so planted feet stay put), body lean from acceleration, roll into cuts,
+ * the clip's stride, so planted feet stay put), trunk lean from acceleration, roll into cuts, crouch / pitch for backpedals, pass sets and blocks,
  * head yaw toward the ball, and arm overlays (carry, catch, throw, handoff pocket, block hands).
  * Baking from frame 0 makes scrubbing exact: any time t reads the same pose.
  */
@@ -11,16 +11,24 @@ import { GAITS, bodyScale, forwardBlend } from './gait'
 import { BALL_STRIDE, FLAG, STRIDE, type SimResult } from '../sim'
 
 export const CH = {
-  idle: 0, walk: 1, jog: 2, sprint: 3, back: 4, shufL: 5, shufR: 6, kick: 7, drive: 8, stance: 9, wrap: 10, laid: 11,
-  phFwd: 12, phBack: 13, phShuf: 14, phKick: 15, phDrive: 16,
-  stanceId: 17, lean: 18, roll: 19, carry: 20, catchHigh: 21, catchLow: 22, throwU: 23, pocket: 24, punch: 25, loaded: 26,
+  idle: 0, walk: 1, jog: 2, run: 3, sprint: 4, back: 5, shufL: 6, shufR: 7, ready: 8, drive: 9, stance: 10, wrap: 11, laid: 12,
+  phFwd: 13, phBack: 14, phShufL: 15, phShufR: 16, phDrive: 17,
+  stanceId: 18, roll: 19, carry: 20, catchHigh: 21, catchLow: 22, throwU: 23, pocket: 24, punch: 25, loaded: 26,
   headYaw: 27, carrySide: 28, chest: 29,
+  /** hips lowered (metres, legs bend through foot IK) and extra forward pitch of the trunk (deg) */
+  crouch: 30, pitch: 31,
+  /** stride warp of the active gait (1 = as captured; >1 longer steps) */
+  warp: 32,
 } as const
-export const NCH = 30
+export const NCH = 33
 /** blend-weight channels (normalised to sum 1) */
-export const WEIGHT_CH = [CH.idle, CH.walk, CH.jog, CH.sprint, CH.back, CH.shufL, CH.shufR, CH.kick, CH.drive, CH.stance, CH.wrap, CH.laid] as const
+export const WEIGHT_CH = [CH.idle, CH.walk, CH.jog, CH.run, CH.sprint, CH.back, CH.shufL, CH.shufR, CH.ready, CH.drive, CH.stance, CH.wrap, CH.laid] as const
 export const STANCE_IDS = ['three', 'threeL', 'wr', 'lb', 'db', 'qbUnder', 'qbGun', 'rb'] as const
 export type StanceName = (typeof STANCE_IDS)[number]
+
+/** mocap throw (CMU 33_01): ball released this long into the clip, clip length (s) */
+export const THROW_RELEASE = 0.65
+export const THROW_LEN = 1.1
 
 const LINE = ['LT', 'LG', 'C', 'RG', 'RT', 'T', 'G']
 const DLINE = ['DT', 'NT', 'DE']
@@ -83,7 +91,8 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
     const myHandoff = handoffs.find((e) => e.b === i)
     const w = new Float32Array(WEIGHT_CH.length)
     let ph = [0, 0, 0, 0, 0]
-    let lean = 0, roll = 0, carry = 0, catchHi = 0, catchLo = 0, pocket = 0, punch = 0, loaded = 0, headYaw = 0, chest = 0
+    let crouch = 0, pitch = 0, warp = 1
+    let roll = 0, carry = 0, catchHi = 0, catchLo = 0, pocket = 0, punch = 0, loaded = 0, headYaw = 0, chest = 0
     let prevHeading = at(0, i, 2)
     for (let f = 0; f < F; f++) {
       const t = sim.tStart + f * dt
@@ -96,7 +105,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       const sp = Math.hypot(vx, vy)
       const fwd = vx * Math.sin(h) + vy * Math.cos(h)
       const lat = vx * Math.cos(h) - vy * Math.sin(h) // + = toward the player's right
-      // acceleration along the body (for lean): from the speeds a few frames apart
+      // acceleration (trunk lean on the drive phase): from the speeds a few frames apart
       const fa = Math.max(0, f - 4), fb = Math.min(F - 1, f + 4)
       const sA = Math.hypot(at(Math.min(F - 1, fa + 1), i, 0) - at(fa, i, 0), at(Math.min(F - 1, fa + 1), i, 1) - at(fa, i, 1)) / dt
       const sB = Math.hypot(at(fb, i, 0) - at(Math.max(0, fb - 1), i, 0), at(fb, i, 1) - at(Math.max(0, fb - 1), i, 1)) / dt
@@ -109,39 +118,60 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       const set = (ch: number, v: number) => { tw[WEIGHT_CH.indexOf(ch as (typeof WEIGHT_CH)[number])] += v }
       const down = (flags & FLAG.down) !== 0
       const isTackler = tackle && tackle.tackler === i && t >= tackle.t
+      const athletic = !BACKS.includes(pl.pos.toUpperCase()) && pl.pos.toUpperCase() !== 'QB' && !['WR', 'X', 'Z', 'SL', 'TE', 'Y', 'H', 'F'].includes(pl.pos.toUpperCase())
+      const passSet = (flags & FLAG.passSet) !== 0 || (isOL && fwd < -0.3 && sp < 4)
+      let tCrouch = 0, tPitch = 0, tWarp = 1
       if (down) set(isTackler && t < tackle!.t + 0.35 ? CH.wrap : CH.laid, 1)
       else if (flags & FLAG.stance) set(CH.stance, 1)
-      else if (flags & FLAG.engaged) set(CH.drive, 1)
-      else if (sp < 0.3) set(CH.idle, 1)
-      else if ((flags & FLAG.passSet || (isOL && fwd < -0.3)) && sp < 4) set(CH.kick, 1)
-      else if (fwd < -0.4 && -fwd >= Math.abs(lat) * 0.8) set(CH.back, 1)
-      else if (Math.abs(lat) > Math.abs(fwd) && sp < 5.5) set(lat > 0 ? CH.shufR : CH.shufL, 1)
-      else {
+      else if (flags & FLAG.engaged) {
+        // blocking / shedding: short choppy steps under a low, forward-leaning trunk, hands inside
+        set(CH.drive, 1); tCrouch = isOL || DLINE.includes(pl.pos.toUpperCase()) ? 0.16 : 0.1; tPitch = 14
+      } else if (sp < 0.35) {
+        set(athletic || passSet ? CH.ready : CH.idle, 1)
+        if (passSet) { tCrouch = 0.08; tPitch = -6 }
+      } else if (passSet) {
+        // pass set: kick and slide back, butt down, chest up, hands loaded
+        set(CH.back, 1); tCrouch = 0.14; tPitch = -4
+        tWarp = Math.min(1.6, Math.max(1, Math.sqrt(sp / (GAITS.backpedal.speed * scale))))
+      } else if (fwd < -0.4 && -fwd >= Math.abs(lat) * 0.8) {
+        // backpedal: the captured backward run, lowered and tipped forward (chin over the toes)
+        set(CH.back, 1); tCrouch = 0.1; tPitch = 16
+        tWarp = Math.min(2.5, Math.max(1, Math.sqrt(-fwd / (GAITS.backpedal.speed * scale))))
+      } else if (Math.abs(lat) > Math.abs(fwd) && sp < 5.5) {
+        set(lat > 0 ? CH.shufR : CH.shufL, 1)
+        tWarp = Math.min(1.6, Math.max(1, Math.sqrt(Math.abs(lat) / (GAITS.shuffleL.speed * scale))))
+      } else {
         const b = forwardBlend(sp, scale)
-        set(CH.idle, b.idle); set(CH.walk, b.walk); set(CH.jog, b.jog); set(CH.sprint, b.sprint)
+        set(CH.idle, b.idle); set(CH.walk, b.walk); set(CH.jog, b.jog); set(CH.run, b.run); set(CH.sprint, b.sprint)
+        tWarp = b.warp
+        // drive phase: the trunk leans into hard acceleration (first steps off the ball)
+        tPitch = clamp(acc * 1.3, 0, 16)
       }
+      crouch += (tCrouch - crouch) * smoothK
+      pitch += (tPitch - pitch) * smoothK
+      warp += (tWarp - warp) * smoothK
       // snap into / out of the stance instantly at the snap; otherwise blend
       const k = f === 0 || (flags & FLAG.stance) ? 1 : smoothK * (down ? 2 : 1)
       for (let c = 0; c < w.length; c++) w[c] += (tw[c] - w[c]) * Math.min(1, k)
 
-      // ---- phases (distance / stride, per gait)
+      // ---- phases (distance / stride, per gait); warped strides cover more ground per cycle
       const fb2 = forwardBlend(sp, scale)
       ph[0] = (ph[0] + (Math.max(0, fwd) * dt) / fb2.cycle) % 1
-      ph[1] = (ph[1] + (Math.max(0, -fwd) * dt) / (GAITS.backpedal.cycle * scale)) % 1
-      ph[2] = (ph[2] + (Math.abs(lat) * dt) / (GAITS.shuffle.cycle * scale)) % 1
-      ph[3] = (ph[3] + (sp * dt) / (GAITS.kickslide.cycle * scale)) % 1
-      ph[4] = (ph[4] + (Math.max(sp, 1.2) * dt) / GAITS.drive.cycle) % 1
+      ph[1] = (ph[1] + (Math.max(0, passSet ? sp : -fwd) * dt) / (GAITS.backpedal.cycle * scale * warp)) % 1
+      ph[2] = (ph[2] + (Math.max(0, -lat) * dt) / (GAITS.shuffleL.cycle * scale * warp)) % 1
+      ph[3] = (ph[3] + (Math.max(0, lat) * dt) / (GAITS.shuffleR.cycle * scale * warp)) % 1
+      // engaged: about 1.6 choppy cycles a second whatever the pair is doing
+      ph[4] = (ph[4] + Math.max(1.6 * dt, (sp * dt) / (GAITS.jog.cycle * 0.5))) % 1
 
-      // ---- body lean: pitch with acceleration (burst off the ball), roll into cuts
-      const tLean = clamp(acc * 1.6, -12, 18) + (sp > 5 ? 6 : 0)
-      const tRoll = clamp((Math.atan2(sp * omega, 10.7) * 180) / Math.PI, -28, 28)
-      lean += (tLean - lean) * smoothK
+      // ---- roll into cuts (centripetal lean, applied at the hips by the renderer)
+      const tRoll = clamp((Math.atan2(sp * omega, 10.7) * 180) / Math.PI, -24, 24)
       roll += (tRoll - roll) * smoothK
 
       // ---- overlays
       const carrier = (flags & FLAG.carrier) !== 0
-      const throwing = myPass && t >= myPass.t - 0.42 && t < myPass.t + 0.3
-      const holdChest = carrier && myPass && t < myPass.t - 0.42
+      // mocap throw: release ~0.65 s into the 1.1 s clip
+      const throwing = myPass && t >= myPass.t - THROW_RELEASE && t < myPass.t - THROW_RELEASE + THROW_LEN
+      const holdChest = carrier && myPass && t < myPass.t - THROW_RELEASE
       const tgtCarry = carrier && !myPass ? 1 : 0
       carry += (tgtCarry - carry) * smoothK * 1.5
       chest += ((holdChest ? 1 : 0) - chest) * smoothK * 1.5
@@ -154,7 +184,7 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       const tPocket = myHandoff && t > myHandoff.t - 0.5 && t < myHandoff.t + 0.15 ? 1 : 0
       pocket += (tPocket - pocket) * smoothK * 1.5
       punch += ((flags & FLAG.engaged ? 1 : 0) - punch) * smoothK
-      loaded += ((w[WEIGHT_CH.indexOf(CH.kick)] > 0.5 && !(flags & FLAG.engaged) ? 1 : 0) - loaded) * smoothK
+      loaded += ((passSet && !(flags & FLAG.engaged) ? 1 : 0) - loaded) * smoothK
       // head: look at the ball (within neck range)
       const bf = f * BALL_STRIDE
       const bx = sim.ball[bf] - at(f, i, 0), by = sim.ball[bf + 1] - at(f, i, 1)
@@ -167,14 +197,16 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       let sum = 0
       for (let c = 0; c < w.length; c++) sum += w[c]
       for (let c = 0; c < w.length; c++) data[o + WEIGHT_CH[c]] = sum > 1e-6 ? w[c] / sum : 0
-      data[o + CH.phFwd] = ph[0]; data[o + CH.phBack] = ph[1]; data[o + CH.phShuf] = ph[2]; data[o + CH.phKick] = ph[3]; data[o + CH.phDrive] = ph[4]
+      data[o + CH.phFwd] = ph[0]; data[o + CH.phBack] = ph[1]; data[o + CH.phShufL] = ph[2]; data[o + CH.phShufR] = ph[3]; data[o + CH.phDrive] = ph[4]
       data[o + CH.stanceId] = stance
-      data[o + CH.lean] = lean
       data[o + CH.roll] = roll
+      data[o + CH.crouch] = crouch
+      data[o + CH.pitch] = pitch
+      data[o + CH.warp] = warp
       data[o + CH.carry] = carry
       data[o + CH.catchHigh] = catchHi
       data[o + CH.catchLow] = catchLo
-      data[o + CH.throwU] = throwing ? (t - (myPass!.t - 0.42)) / 0.72 : -1
+      data[o + CH.throwU] = throwing ? (t - (myPass!.t - THROW_RELEASE)) / THROW_LEN : -1
       data[o + CH.pocket] = pocket
       data[o + CH.punch] = punch
       data[o + CH.loaded] = loaded
