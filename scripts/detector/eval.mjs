@@ -7,7 +7,7 @@
  *
  *   node scripts/detector/eval.mjs --coco=DIR/_annotations.coco.json --name=set \
  *     [--tiers=fast,balanced,accurate] [--norms=imagenet,none] [--threads=1] [--limit=N] \
- *     [--cache=/tmp/models] [--out=results.json] [--proposals=N]
+ *     [--cache=/tmp/models] [--out=results.json] [--proposals=N] [--modelFile=local.onnx]
  *
  * Images are scaled to at most 960 px wide first, like the film pipeline (detectWidth).
  * Ground truth = every COCO category except balls and Roboflow's root category.
@@ -70,7 +70,9 @@ async function loadImage(im) {
 }
 
 // ---------- models
+const modelOverride = arg('modelFile') // smoke tests: use this local .onnx for every tier
 async function modelFile(tier) {
+  if (modelOverride) return modelOverride
   const url = modelUrl(tier)
   const file = join(cacheDir, `${tier.repo.replace('/', '__')}__${tier.file.replace(/\//g, '_')}`)
   if (existsSync(file) && statSync(file).size === tier.bytes) return file

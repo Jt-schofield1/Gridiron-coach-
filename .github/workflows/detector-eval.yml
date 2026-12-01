@@ -1,20 +1,57 @@
+# Player-detector accuracy + speed check (scripts/detector/eval.mjs). Runs here because GitHub
+# runners can reach huggingface.co and the dev sandbox cannot. Images are downloaded at run time
+# for internal measurement only and are never committed; results (numbers only) go to
+# docs/detector-eval.md.
 name: Detector eval
 on:
   workflow_dispatch:
+    inputs:
+      tiers: { description: 'tiers to run', default: 'fast,balanced,accurate' }
+      norms: { description: 'input normalisations to compare (imagenet,none)', default: 'imagenet,none' }
+      limit: { description: 'max images per set (0 = all)', default: '0' }
+      proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
   push:
     branches: [feat/detector-v2]
-    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**']
+    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**', 'src/film/ai/models.ts', 'src/film/ai/preprocess.ts']
 jobs:
-  probe:
+  eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
+    env:
+      TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
+      NORMS: ${{ inputs.norms || 'imagenet,none' }}
+      LIMIT: ${{ inputs.limit || '0' }}
+      PROPOSALS: ${{ inputs.proposals || '0' }}
     steps:
-      - name: kucab set
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm i --no-save sharp
+      - name: Model revisions (the commit each tier's `revision` should pin)
         run: |
-          set -e
-          cd /tmp && curl -sL -o t.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip && ls -la t.zip && mkdir t && cd t && unzip -q ../t.zip && find . -maxdepth 2 | head; ls | head
-          curl -sL https://huggingface.co/datasets/keremberke/football-object-detection/raw/main/README.roboflow.txt | head -40
-          curl -sL https://huggingface.co/datasets/keremberke/football-object-detection/raw/main/README.dataset.txt | head -40
-          A=$(find . -name '_annotations.coco.json' | head -1); jq -c '{n: (.images|length), a: (.annotations|length), cats: .categories, lic: .licenses, info: .info}' "$A"
-          jq -c '[.images[:3][] | {file_name, width, height}]' "$A"
-          for f in $(ls */*.jpg | head -3); do echo "IMG $f"; convert "$f" -resize 640x -quality 60 jpg:- | base64 -w0; echo; done
+          for r in rfdetr_nano-ONNX rfdetr_small-ONNX rfdetr_medium-ONNX; do
+            curl -s "https://huggingface.co/api/models/onnx-community/$r/revision/main?blobs=true" \
+              | jq -c '{id, sha, license: .cardData.license, model: [.siblings[] | select(.rfilename == "onnx/model.onnx") | .size][0]}'
+          done
+      - uses: actions/cache@v4
+        with: { path: /tmp/models, key: "rfdetr-${{ hashFiles('src/film/ai/models.ts') }}" }
+      # Football-Player-Detection v3 (Augmented Startups, Roboflow Universe), CC BY 4.0, mirrored on
+      # Hugging Face as keremberke/football-object-detection. Test split: 130 broadcast frames.
+      - name: Fetch dataset (CC BY 4.0)
+        run: |
+          mkdir -p /tmp/data/kucab && cd /tmp/data/kucab
+          curl -sfL -o test.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip
+          unzip -q test.zip && rm test.zip && ls | wc -l
+      - name: Eval
+        run: |
+          node scripts/detector/eval.mjs --coco=/tmp/data/kucab/_annotations.coco.json --name=football-player-detection-v3-test \
+            --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results.json | grep -v '^IMG'
+      - name: Report
+        run: node scripts/detector/report.mjs /tmp/results.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Proposals (hand-checking)
+        if: env.PROPOSALS != '0'
+        run: |
+          node scripts/detector/eval.mjs --coco=/tmp/data/kucab/_annotations.coco.json --name=proposals --tiers=fast --norms=imagenet \
+            --limit=$PROPOSALS --proposals=$PROPOSALS --cache=/tmp/models | grep '^IMG\|^PROPOSALS'
+      - uses: actions/upload-artifact@v4
+        with: { name: detector-eval, path: /tmp/results.json }
