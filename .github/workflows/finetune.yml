@@ -19,10 +19,15 @@ on:
       teacher: { description: 'pseudo-label teacher (large recommended)', default: 'large' }
       max_frames: { description: 'teacher budget in 10 fps video frames', default: '6000' }
       max_videos: { description: 'max public-domain videos per source', default: '40' }
-      thumbs: { description: 'print N sample thumbnails per licence-clean Roboflow set (footage check)', default: '0' }
+      thumbs: { description: 'print N sample thumbnails per licence-clean Roboflow set (footage check)', default: '3' }
+  # A push that changes this file runs the smoke test (it also registers the workflow so it can be
+  # dispatched from its branch before it reaches main).
+  push:
+    branches: [feat/detector-finetune]
+    paths: ['.github/workflows/finetune.yml']
 concurrency: { group: detector-finetune, cancel-in-progress: false }
 env:
-  SMOKE: ${{ inputs.smoke }}
+  SMOKE: ${{ github.event_name == 'push' || inputs.smoke }}
   COLLECT: ${{ inputs.collect }}
   STUDENT: ${{ inputs.student || 'nano' }}
   RES: ${{ inputs.resolution || '384' }}
@@ -59,7 +64,7 @@ jobs:
 
   data:
     needs: secrets
-    if: inputs.collect != true
+    if: github.event_name == 'push' || inputs.collect != true
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -85,9 +90,9 @@ jobs:
       - name: CC BY 4.0 Roboflow sets
         if: contains(env.SOURCES, 'roboflow') && env.ROBOFLOW_API_KEY != ''
         run: |
-          extra=""; [ "$SMOKE" = "true" ] && extra="--max-sets 1 --max-images 12 --no-search"
+          extra=""; [ "$SMOKE" = "true" ] && extra="--max-sets 1 --max-images 12"
           python -m training.sources.roboflow_ccby --out /tmp/ft/roboflow --raw /tmp/roboflow-raw \
-            --heldout-phash /tmp/ft/heldout-phash.json --thumbs ${{ inputs.thumbs || '0' }} $extra | tee /tmp/roboflow.log | grep -v '^THUMB'
+            --heldout-phash /tmp/ft/heldout-phash.json --thumbs ${{ inputs.thumbs || '3' }} $extra | tee /tmp/roboflow.log | grep -v '^THUMB'
           grep '^SET ' /tmp/roboflow.log >> "$GITHUB_STEP_SUMMARY" || true
       - name: Public-domain Wikimedia Commons (PD-USGov)
         if: contains(env.SOURCES, 'commons')
@@ -97,7 +102,7 @@ jobs:
           python -m training.sources.commons --out /tmp/ft/commons $extra | tee /tmp/commons.log
           grep '^COMMONS' /tmp/commons.log >> "$GITHUB_STEP_SUMMARY" || true
       - name: Public-domain DVIDS (needs DVIDS_API_KEY)
-        if: contains(env.SOURCES, 'dvids') && inputs.smoke != true
+        if: contains(env.SOURCES, 'dvids') && env.SMOKE != 'true'
         run: python -m training.sources.dvids --out /tmp/ft/dvids --max-videos ${{ inputs.max_videos || '40' }}
       - name: Frames (ffmpeg 10 fps for tracking, 2 fps training candidates, pHash dedup + held-out check)
         run: |
@@ -131,7 +136,7 @@ jobs:
 
   smoke-train:
     needs: data
-    if: inputs.smoke == true
+    if: github.event_name == 'push' || inputs.smoke == true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -153,7 +158,7 @@ jobs:
 
   kaggle:
     needs: [secrets, data]
-    if: always() && needs.secrets.result == 'success' && inputs.smoke != true && (inputs.collect == true || needs.data.result == 'success')
+    if: always() && github.event_name == 'workflow_dispatch' && needs.secrets.result == 'success' && inputs.smoke != true && (inputs.collect == true || needs.data.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
