@@ -29,7 +29,7 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, de
 const logs = []
 page.on('console', (m) => logs.push(`[${m.type()}] ${m.text()}`))
 page.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}`))
-await page.goto(`${base}film-lab.html?${params}`)
+await page.goto(`${base}lab/film-lab.html?${params}`)
 const timeout = Number(arg('timeout', '900000'))
 await page.waitForFunction(() => window.__filmLab?.metrics || window.__filmLab?.error, null, { timeout, polling: 500 })
 const out = await page.evaluate(() => ({ metrics: window.__filmLab.metrics, error: window.__filmLab.error, wallMs: window.__filmLab.wallMs, isolated: crossOriginIsolated, gpu: 'gpu' in navigator, cores: navigator.hardwareConcurrency, ua: navigator.userAgent }))

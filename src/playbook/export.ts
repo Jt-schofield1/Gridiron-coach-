@@ -5,7 +5,8 @@
  * with the black-on-white PRINT palette.
  */
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { jsPDF } from 'jspdf'
 import { svg2pdf } from 'svg2pdf.js'
 import type { Play } from './model'
@@ -30,9 +31,13 @@ const measureWith = (doc: Doc, style: 'bold' | 'normal') => (t: string, size: nu
 
 /** Render a play to a detached SVG element (print palette) sized for `r`. */
 function diagramSvg(play: Play, aspect: number): SVGSVGElement {
-  const markup = renderToStaticMarkup(createElement(PlayDiagram, { play, palette: PRINT, view: 'fit', aspect, weight: 1.35, labels: true }))
-  const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml')
-  return document.importNode(parsed.documentElement, true) as unknown as SVGSVGElement
+  // Rendered with the client react-dom the app already ships (react-dom/server would add ~190 KB to this chunk).
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  flushSync(() => root.render(createElement(PlayDiagram, { play, palette: PRINT, view: 'fit', aspect, weight: 1.35, labels: true })))
+  const svg = host.querySelector('svg')!.cloneNode(true) as SVGSVGElement
+  root.unmount()
+  return svg
 }
 
 async function drawDiagram(doc: Doc, play: Play, r: Rect) {

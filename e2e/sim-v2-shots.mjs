@@ -22,7 +22,7 @@ async function open(query, viewport = { width: 1440, height: 900 }) {
   const page = await ctx.newPage()
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
   page.on('pageerror', (e) => errors.push(String(e) + ' ' + (e.stack ?? '').split('\n').slice(3, 12).join(' | ')))
-  await page.goto(`${BASE}/sim3d.html?paused=1&${query}`)
+  await page.goto(`${BASE}/lab/sim3d.html?paused=1&${query}`)
   await page.waitForFunction(() => window.__sim3d?.current?.three, null, { timeout: 120000 })
   await page.waitForTimeout(1500)
   return { page, ctx }

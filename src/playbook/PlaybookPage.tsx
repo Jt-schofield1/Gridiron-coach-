@@ -1,6 +1,7 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { db, uid } from '../data/db'
 import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Wipe, inputCls, spring } from '../ui/kit'
 import { starterPlays } from './formations'
@@ -9,6 +10,8 @@ import { WRISTBAND_PRESETS, assignCallNumbers, paginate } from './layout'
 import type { Play, Side } from './model'
 import { PlayDiagram } from './PlayDiagram'
 import { PlayEditor } from './PlayEditor'
+import { useRole } from '../sync/useRole'
+import { SIDE_LABEL, writableSides } from '../sync/roles'
 import {
   BLANK, EMPTY_FILTER, allFormations, allTags, deletePlay, duplicatePlay, filterPlays, formationPlayers, formationsFor, newPlay, savePlay, usePlays,
   type PlayFilter,
@@ -24,9 +27,42 @@ export default function PlaybookPage() {
   const plays = usePlays()
   const [filter, setFilter] = useState<PlayFilter>(EMPTY_FILTER)
   const [layout, setLayout] = useState<'list' | 'wall'>('list')
-  const [editing, setEditing] = useState<Play | null>(null)
+  // The open play lives in the URL (?play=<id>) so reload, Back and iPad swipe-back all work.
+  const [params, setParams] = useSearchParams()
+  const nav = useNavigate()
+  const loc = useLocation()
+  const openId = params.get('play')
+  // The editor owns its copy while open, so it gets one snapshot per id (later Dexie echoes are ignored).
+  // `fresh` covers a just-created play that the live query hasn't returned yet.
+  const [fresh, setFresh] = useState<Play | null>(null)
+  const [snap, setSnap] = useState<Play | null>(null)
+  const editing = !openId ? null
+    : snap?.id === openId ? snap
+    : plays?.find((p) => p.id === openId) ?? (fresh?.id === openId ? fresh : null)
+  if (editing && editing !== snap) setSnap(editing) // pin it (render-time state update, React's derived-state pattern)
+  const setEditing = (p: Play | null) => {
+    if (p) {
+      setFresh(p)
+      setParams((q) => { const n = new URLSearchParams(q); n.set('play', p.id); return n }, { state: { openedFromList: true } })
+    } else if ((loc.state as { openedFromList?: boolean } | null)?.openedFromList) {
+      nav(-1) // back to the list entry we came from, so Back after Close doesn't reopen the play
+    } else {
+      setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
+    }
+  }
+  // A ?play= that doesn't exist (deleted elsewhere, stale link) falls back to the list.
+  const missing = !!openId && !!plays && !editing
+  useEffect(() => {
+    if (missing) setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
+  }, [missing, setParams])
   const [sheet, setSheet] = useState<'new' | 'export' | null>(null)
   const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
+  // Coordinators edit their own side; players and support staff view only.
+  const { role, can } = useRole()
+  const sides = writableSides(role, 'play')
+  const readOnlyReason = (side: Side) => role === 'player'
+    ? 'Your coaches draw the plays.'
+    : `Only the ${SIDE_LABEL[side].toLowerCase()} staff can change this play.`
 
   useEffect(() => {
     if (!toast) return
@@ -65,7 +101,8 @@ export default function PlaybookPage() {
       <Wipe k={editing?.id ?? 'book'} />
       {editing ? (
         <PlayEditor key={editing.id} play={editing} onClose={() => setEditing(null)}
-          onDelete={() => { const p = plays?.find((x) => x.id === editing.id) ?? editing; void remove(p) }} />
+          readOnly={!can('play', editing.side)} readOnlyReason={readOnlyReason(editing.side)}
+          onDelete={can('play', editing.side) ? () => { const p = plays?.find((x) => x.id === editing.id) ?? editing; void remove(p) } : undefined} />
       ) : (
         <div className="min-h-full bg-bg text-ink" data-testid="playbook">
           <div className="mx-auto max-w-6xl px-5 pb-24 pt-6 md:px-10 md:pt-10">
@@ -80,7 +117,7 @@ export default function PlaybookPage() {
                 </p>
               </div>
               <Button variant="line" onClick={() => setSheet('export')} disabled={!list.length}><Download className="size-5" />Export</Button>
-              <Slab onClick={() => setSheet('new')} data-testid="new-play"><Plus className="size-5" />New play</Slab>
+              {sides.length > 0 && <Slab onClick={() => setSheet('new')} data-testid="new-play"><Plus className="size-5" />New play</Slab>}
             </div>
 
             {/* filters */}
@@ -110,7 +147,7 @@ export default function PlaybookPage() {
 
             {/* plays */}
             {plays && plays.length === 0 ? (
-              <Empty onNew={() => setSheet('new')} onSeed={seed} />
+              <Empty onNew={sides.length ? () => setSheet('new') : undefined} onSeed={sides.length === 3 ? seed : undefined} />
             ) : (
               <LayoutGroup>
                 <HashRule className="mt-6" />
@@ -119,7 +156,8 @@ export default function PlaybookPage() {
                     {list.map((p) => (
                       <motion.li key={p.id} layout transition={spring} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, x: -24 }}
                         className={layout === 'wall' ? 'bg-surface' : 'border-b border-line'}>
-                        <PlayRow play={p} wall={layout === 'wall'} onOpen={() => setEditing(p)} onDuplicate={() => duplicate(p)} onFlip={() => duplicate(p, true)} onDelete={() => remove(p)} />
+                        <PlayRow play={p} wall={layout === 'wall'} onOpen={() => setEditing(p)} editable={can('play', p.side)}
+                          onDuplicate={() => duplicate(p)} onFlip={() => duplicate(p, true)} onDelete={() => remove(p)} />
                       </motion.li>
                     ))}
                   </AnimatePresence>
@@ -132,7 +170,7 @@ export default function PlaybookPage() {
           </div>
 
           <AnimatePresence>
-            {sheet === 'new' && <NewPlaySheet defaultSide={filter.side === 'all' ? 'O' : filter.side} onClose={() => setSheet(null)} onCreate={create} />}
+            {sheet === 'new' && <NewPlaySheet sides={sides} defaultSide={filter.side !== 'all' && sides.includes(filter.side) ? filter.side : sides[0]} onClose={() => setSheet(null)} onCreate={create} />}
             {sheet === 'export' && <ExportSheet plays={list} onClose={() => setSheet(null)} />}
           </AnimatePresence>
         </div>
@@ -155,8 +193,8 @@ export { PlayEditor }
 
 // ---------------------------------------------------------------- pieces
 
-const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip, onDelete }: {
-  play: Play; wall: boolean; onOpen: () => void; onDuplicate: () => void; onFlip: () => void; onDelete: () => void
+const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicate, onFlip, onDelete }: {
+  play: Play; wall: boolean; editable: boolean; onOpen: () => void; onDuplicate: () => void; onFlip: () => void; onDelete: () => void
 }) {
   const [menu, setMenu] = useState(false)
   const meta = (
@@ -168,7 +206,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
   )
   return (
     <div className="group relative">
-      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring} aria-label={`Open ${play.name}`}
+      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring} data-testid="open-play"
         className={wall ? 'block w-full text-left' : 'flex w-full items-center gap-4 py-3 pr-14 text-left md:gap-6'}>
         {wall ? (
           <>
@@ -178,7 +216,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
             <div className="flex items-start gap-3 p-3 pr-12">
               <Jersey n={play.callNumber} size="sm" />
               <div className="min-w-0">
-                <h3 className="font-display line-clamp-2 text-2xl">{play.name}</h3>
+                <h2 className="font-display line-clamp-2 text-2xl">{play.name}</h2>
                 <div className="mt-1 text-sm">{meta}</div>
               </div>
             </div>
@@ -190,7 +228,7 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
               <PlayDiagram play={play} view="fit" aspect={1.6} weight={1.5} labels={false} className="size-full" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="font-display text-3xl transition-colors group-hover:text-primary-text">{play.name}</h3>
+              <h2 className="font-display text-3xl transition-colors group-hover:text-primary-text">{play.name}</h2>
               <div className="mt-1">{meta}</div>
               {play.tags.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -201,10 +239,10 @@ const PlayRow = memo(function PlayRow({ play, wall, onOpen, onDuplicate, onFlip,
           </>
         )}
       </motion.button>
-      <button type="button" aria-label={`More actions for ${play.name}`} aria-expanded={menu} onClick={() => setMenu((m) => !m)}
+      {editable && <button type="button" aria-label={`More actions for ${play.name}`} aria-expanded={menu} onClick={() => setMenu((m) => !m)}
         className={`absolute right-0 grid size-11 place-items-center text-muted hover:bg-surface-2 hover:text-ink ${wall ? 'bottom-2' : 'top-1/2 -translate-y-1/2'}`}>
         <Ellipsis className="size-5" />
-      </button>
+      </button>}
       <AnimatePresence>
         {menu && (
           <>
@@ -231,7 +269,7 @@ function MenuItem({ children, icon, onClick, danger }: { children: ReactNode; ic
   )
 }
 
-function Empty({ onNew, onSeed }: { onNew: () => void; onSeed: () => void }) {
+function Empty({ onNew, onSeed }: { onNew?: () => void; onSeed?: () => void }) {
   return (
     <motion.div layout className="cut mt-10 border-t-4 border-primary bg-surface px-8 py-10">
       <svg viewBox="0 0 120 60" className="h-20 text-muted" aria-hidden="true">
@@ -240,12 +278,17 @@ function Empty({ onNew, onSeed }: { onNew: () => void; onSeed: () => void }) {
           <path d="M30 37V18l14-8" /><path d="M48 9l-5 5" /><path d="M60 37V24" /><path d="M54 22h12" />
         </g>
       </svg>
-      <h2 className="font-display mt-4 text-5xl">Draw your first play</h2>
-      <p className="mt-2 max-w-md text-muted">Start from a formation, drag routes and blocks with a finger or Apple Pencil, then print wristbands.</p>
-      <div className="mt-6 flex flex-wrap items-center gap-4">
-        <Slab onClick={onNew}><Plus className="size-5" />New play</Slab>
-        <Button variant="line" onClick={onSeed}>Add starter plays</Button>
-      </div>
+      {onNew ? <>
+        <h2 className="font-display mt-4 text-5xl">Draw your first play</h2>
+        <p className="mt-2 max-w-md text-muted">Start from a formation, drag routes and blocks with a finger or Apple Pencil, then print wristbands.</p>
+        <div className="mt-6 flex flex-wrap items-center gap-4">
+          <Slab onClick={onNew}><Plus className="size-5" />New play</Slab>
+          {onSeed && <Button variant="line" onClick={onSeed}>Add starter plays</Button>}
+        </div>
+      </> : <>
+        <h2 className="font-display mt-4 text-5xl">No plays yet</h2>
+        <p className="mt-2 max-w-md text-muted">Plays your coaches draw show up here.</p>
+      </>}
     </motion.div>
   )
 }
@@ -272,12 +315,12 @@ function Sheet({ title, onClose, children, wide, footer }: { title: string; onCl
   )
 }
 
-function NewPlaySheet({ defaultSide, onClose, onCreate }: { defaultSide: Side; onClose: () => void; onCreate: (s: Side, f: string) => void }) {
+function NewPlaySheet({ sides, defaultSide, onClose, onCreate }: { sides: Side[]; defaultSide: Side; onClose: () => void; onCreate: (s: Side, f: string) => void }) {
   const [side, setSide] = useState<Side>(defaultSide)
   const options = formationsFor(side)
   return (
     <Sheet title="New play" onClose={onClose} wide>
-      <Segmented label="Side of the ball" value={side} options={SIDES.filter((s) => s.id !== 'all') as { id: Side; label: string }[]} onChange={setSide} />
+      {sides.length > 1 && <Segmented label="Side of the ball" value={side} options={SIDES.filter((s) => s.id !== 'all' && sides.includes(s.id)) as { id: Side; label: string }[]} onChange={setSide} />}
       <p className="mb-4 mt-4 text-muted">Pick a starting {side === 'D' ? 'front' : 'formation'}. You can move anyone afterwards.</p>
       <div className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3">
         {options.map((f) => {

@@ -2,8 +2,15 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+
+// jsPDF's optional html2canvas / dompurify / canvg are never used by the exports; see the stub.
+const jspdfOptional = fileURLToPath(new URL('./src/playbook/jspdfOptional.ts', import.meta.url))
 
 export default defineConfig({
+  resolve: {
+    alias: [{ find: /^(html2canvas|dompurify|canvg)$/, replacement: jspdfOptional }],
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -28,9 +35,16 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,glb}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
+        // Sign-in pages need the network anyway, and must come from the server so they are NOT
+        // cross-origin isolated (vercel.json); the cached shell carries the isolation headers.
+        navigateFallbackDenylist: [/^\/signin/, /^\/join\//],
         runtimeCaching: [
           { urlPattern: ({ url }) => url.hostname.endsWith('huggingface.co') || url.hostname.endsWith('hf.co'),
             handler: 'CacheFirst', options: { cacheName: 'ai-models', expiration: { maxEntries: 20 } } },
+          // The ONNX Runtime WebAssembly (~29 MB) is over the precache limit: cache it the first time the
+          // film AI runs so later runs work offline. Names are content-hashed, so a few entries is plenty.
+          { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.wasm'),
+            handler: 'CacheFirst', options: { cacheName: 'ai-runtime', expiration: { maxEntries: 4 }, cacheableResponse: { statuses: [200] } } },
         ],
       },
     }),

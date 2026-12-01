@@ -7,10 +7,13 @@ import { useApp } from '../app/store'
 import { nameList } from '../data/labels'
 import type { Play } from '../playbook/model'
 import { SlabLink, spring } from '../ui/kit'
+import { canRead, type Kind } from '../sync/roles'
+import { useRole } from '../sync/useRole'
 
 const MotionLink = motion.create(Link)
 
 type Mod = { goal: string; to: string; title: string; body: string; art: 'play' | 'sim' | 'film' | 'depth' | 'roster' }
+const NEEDS: Partial<Record<Mod['art'], Kind>> = { film: 'clip', roster: 'player' }
 const MODS: Mod[] = [
   { goal: 'Install plays faster', to: '/playbook', title: 'Playbook', body: 'Draw a play once. Get the diagram, wristband card and 3D rep from it.', art: 'play' },
   { goal: 'Teach players visually', to: '/sim', title: '3D Sim', body: 'Run any play in 3D and watch it through any player’s eyes.', art: 'sim' },
@@ -32,9 +35,17 @@ export default function Home() {
   const loaded = playersQ !== undefined && playsQ !== undefined
   const staff = useLiveQuery(() => db.staff.count(), []) ?? 0
   const hurt = players.filter((p) => p.status !== 'active')
-  const priority = MODS.filter((m) => team.goals.includes(m.goal))
-  const featured = (priority.length ? priority : MODS.slice(0, 2)).slice(0, 2)
-  const rest = MODS.filter((m) => !featured.includes(m))
+  const { role, can } = useRole()
+  // Next step only nags people who can act on it: a player can't add the roster or draw plays.
+  const needRoster = players.length === 0 && can('player')
+  const needPlays = plays.length === 0 && ((['O', 'D', 'ST'] as const).some((side) => can('play', side)))
+  const mods = MODS.filter((m) => !NEEDS[m.art] || canRead(role, NEEDS[m.art]!))
+  const priority = mods.filter((m) => team.goals.includes(m.goal))
+  const featured = (priority.length ? priority : mods.slice(0, 2)).slice(0, 2)
+  const rest = mods.filter((m) => !featured.includes(m))
+  const stats: [string, number][] = role === 'player'
+    ? [['Plays', plays.length]]
+    : [['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]]
   const last = team.coachName.split(' ').slice(-1)[0]
   const samplePlay = plays.find((p) => p.side === 'O' && p.type === 'pass') ?? plays[0]
 
@@ -44,12 +55,12 @@ export default function Home() {
       <header className="flex flex-wrap items-stretch">
         <div className="relative -ml-3 bg-primary py-5 pr-12 pl-8 text-on-primary [clip-path:polygon(0_0,100%_0,calc(100%-36px)_100%,0_100%)]">
           <p className="font-semibold">{team.school}{team.mascot ? ` ${team.mascot}` : ''}</p>
-          <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, Coach {last}.</h1>
+          <h1 className="mt-1 font-display text-5xl md:text-7xl">{greeting()}, {role === 'player' ? team.coachName.split(' ')[0] : `Coach ${last}`}.</h1>
         </div>
       </header>
       {/* 2x2 below lg (no lone item wrapping onto its own row), one broadcast strip from lg up. */}
       <dl className="mt-3 ml-2 grid max-w-md grid-cols-2 gap-x-4 gap-y-2 lg:ml-0 lg:flex lg:max-w-none lg:gap-0">
-        {[['Players', players.length], ['Plays', plays.length], ['Coaches', staff], ['Not 100%', hurt.length]].map(([k, v], i) => (
+        {stats.map(([k, v], i) => (
           <div key={k} className={`flex items-baseline gap-2 py-2 pr-7 pl-5 ${i % 2 ? 'bg-surface-2' : 'bg-surface'} -skew-x-12 border border-line lg:border-x-0 lg:first:border-l lg:last:border-r`}>
             <dd className="skew-x-12 font-jersey text-3xl">{v}</dd><dt className="skew-x-12 font-semibold text-muted">{k}</dt>
           </div>
@@ -63,7 +74,7 @@ export default function Home() {
         </Link>
       )}
 
-      {loaded && (players.length === 0 || plays.length === 0) && <NextStep players={players.length} plays={plays.length} />}
+      {loaded && (needRoster || needPlays) && <NextStep roster={needRoster} plays={needPlays} />}
 
       <section className="mt-10 grid gap-6 lg:grid-cols-2" aria-label="Your priorities">
         {featured.map((m) => (
@@ -97,8 +108,7 @@ export default function Home() {
 }
 
 /** No dead ends: when the program is missing players or plays, the next step is the first thing on Home. */
-function NextStep({ players, plays }: { players: number; plays: number }) {
-  const roster = players === 0
+function NextStep({ roster, plays }: { roster: boolean; plays: boolean }) {
   return (
     <section aria-labelledby="next-step" className="cut mt-8 flex flex-wrap items-center gap-x-10 gap-y-5 border-t-4 border-primary bg-surface p-6 md:p-8">
       <div className="min-w-0 flex-1 basis-80">
@@ -109,7 +119,7 @@ function NextStep({ players, plays }: { players: number; plays: number }) {
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <SlabLink to={roster ? '/roster' : '/playbook'}>{roster ? 'Add your roster' : 'Open the playbook'}</SlabLink>
-        {roster && plays === 0 && (
+        {roster && plays && (
           <Link to="/playbook" className="inline-flex min-h-11 items-center gap-2 font-semibold text-primary-text underline-offset-4 hover:underline">
             <LayoutGrid size={18} />Or draw a play first
           </Link>

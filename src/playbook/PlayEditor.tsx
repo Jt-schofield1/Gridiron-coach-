@@ -38,9 +38,13 @@ export interface PlayEditorProps {
   play: Play
   onClose: () => void
   onDelete?: (id: string) => void
+  /** View only (players, or staff looking at the other side of the ball): watch and animate, no edits. */
+  readOnly?: boolean
+  /** Shown in the details panel when read-only, e.g. "Only the defensive staff can change defensive plays." */
+  readOnlyReason?: string
 }
 
-export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorProps) {
+export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = false, readOnlyReason }: PlayEditorProps) {
   // The editor owns the play while open; later prop updates (our own autosaves echoing back from Dexie) are ignored.
   const [initial] = useState(initialProp)
   const [hist, setHist] = useState(() => H.initHistory(initial))
@@ -355,6 +359,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
       }
       const mod = e.metaKey || e.ctrlKey
       const k = e.key.toLowerCase()
+      if (readOnly && !(e.key === 'Escape' || e.key === ' ' || ['i', '0', '?'].includes(k))) return
       if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return }
       if (mod && k === 'y') { e.preventDefault(); redo(); return }
       if (mod && k === 's') { e.preventDefault(); void savePlay(latest.current).then(() => { setSaved('saved'); setToast('Saved') }); return }
@@ -390,7 +395,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [draft, anim, tool, sel, tools, undo, redo, finishDraft, toggleAnimate, deleteSelection, nudge, flip, toggleZoom])
+  }, [draft, anim, tool, sel, tools, undo, redo, finishDraft, toggleAnimate, deleteSelection, nudge, flip, toggleZoom, readOnly])
 
   // ------------------------------------------------------------ derived render bits
   const ghostPlayers = useMemo(() => {
@@ -416,24 +421,32 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
   const ghostOptions = play.side === 'D' ? Object.keys(OFFENSE_FORMATIONS) : play.side === 'O' ? Object.keys(DEFENSE_FRONTS) : []
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg text-ink" data-testid="play-editor">
-      {/* ------------------------------------------------ top bar */}
-      <header className="flex min-h-16 items-center gap-1.5 border-b border-line bg-surface px-2 sm:gap-2 sm:px-3">
+    <section aria-label={`Play editor: ${play.name}`} className="flex h-full min-h-0 flex-col bg-bg text-ink" data-testid="play-editor">
+      <h1 className="sr-only">{play.name || 'Untitled play'}</h1>
+      {/* ------------------------------------------------ top bar: wraps the tools under the name rather than squeezing the name */}
+      <header className="flex min-h-16 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line bg-surface px-2 py-1 sm:gap-x-2 sm:px-3">
         <Button variant="ghost" className="px-3" onClick={onClose} aria-label="Back to playbook">
           <ChevronLeft className="size-5" /><span className="hidden md:inline">Playbook</span>
         </Button>
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-48 flex-1 basis-56 items-center gap-2">
           {play.callNumber !== undefined && (
             <Jersey n={play.callNumber} size="sm" />
           )}
-          <input aria-label="Play name" value={play.name} onChange={(e) => replaceP((p) => ({ ...p, name: e.target.value }))}
-            onFocus={() => setHist((h) => H.begin(h))} onBlur={() => setHist((h) => H.end(h))}
-            className="font-display min-h-11 w-full min-w-0 truncate border-b-2 border-transparent bg-transparent px-1 text-3xl outline-none hover:border-line focus:border-primary-ui focus-visible:outline-none" />
-          <span className="hidden shrink-0 text-xs font-medium text-muted lg:inline" aria-live="polite">{saved === 'saving' ? 'Saving…' : 'Saved'}</span>
+          {readOnly ? (
+            <h1 className="font-display min-w-0 truncate px-1 text-3xl" data-testid="play-title">{play.name}</h1>
+          ) : (
+            <input aria-label="Play name" value={play.name} onChange={(e) => replaceP((p) => ({ ...p, name: e.target.value }))}
+              onFocus={() => setHist((h) => H.begin(h))} onBlur={() => setHist((h) => H.end(h))}
+              className="font-display min-h-11 w-full min-w-0 truncate border-b-2 border-transparent bg-transparent px-1 text-3xl outline-none hover:border-line focus:border-primary-ui focus-visible:outline-none" />
+          )}
+          <span className="hidden shrink-0 text-xs font-medium text-muted lg:inline" aria-live="polite">{readOnly ? 'View only' : saved === 'saving' ? 'Saving…' : 'Saved'}</span>
         </div>
+        <div className="ml-auto flex shrink-0 items-center gap-x-1.5 sm:gap-x-2">
+        {!readOnly && <>
         <IconBtn label="Undo (⌘Z)" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
         <IconBtn label="Redo (⇧⌘Z)" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
         <IconBtn label="Flip play (F)" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
+        </>}
         <IconBtn label={zoom ? 'Show whole field (0)' : 'Zoom to play (0)'} onClick={toggleZoom}>{zoom ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}</IconBtn>
         <span className="hidden lg:contents"><IconBtn label="Keyboard shortcuts (?)" onClick={() => setShowKeys((s) => !s)}><Keyboard className="size-5" /></IconBtn></span>
         <Slab onClick={toggleAnimate} className="mx-2 min-h-11 px-5 text-lg" aria-label={anim?.playing ? 'Pause animation' : 'Animate play'} data-testid="animate">
@@ -443,11 +456,12 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
         <IconBtn label={panelOpen ? 'Hide details (I)' : 'Show details (I)'} onClick={() => setPanelOpen((o) => !o)}>
           {panelOpen ? <PanelRightClose className="size-5" /> : <PanelRightOpen className="size-5" />}
         </IconBtn>
+        </div>
       </header>
 
       <div className="relative flex min-h-0 flex-1">
         {/* ------------------------------------------------ tool rail */}
-        <nav aria-label="Drawing tools" className="z-10 flex w-[76px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-line bg-surface py-2">
+        {!readOnly && <nav aria-label="Drawing tools" className="z-10 flex w-[76px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-line bg-surface py-2">
           {tools.map((t) => (
             <ToolButton key={t} tool={t} on={tool === t} onClick={() => { setDraft(null); setAnim(null); setTool(t) }} />
           ))}
@@ -460,15 +474,16 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
             </svg>
             {curve ? 'Curve' : 'Sharp'}
           </button>
-        </nav>
+        </nav>}
 
         {/* ------------------------------------------------ field */}
-        <main ref={mainRef} className="relative min-w-0 flex-1 bg-surface-2">
+        <section ref={mainRef} aria-label="Field" className="relative min-w-0 flex-1 bg-surface-2">
           <PlayDiagram
             play={play} svgRef={svgRef} yardLabels view={zoom ?? 'full'} selectedId={anim ? null : sel?.id ?? null} selectedAction={sel?.action ?? null}
             positions={positions} dimActions={!!anim} ball={ball} ghost={ghostPlayers}
             className={`absolute inset-0 size-full touch-none select-none ${tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}`}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
+            onPointerDown={readOnly ? undefined : onPointerDown} onPointerMove={readOnly ? undefined : onPointerMove}
+            onPointerUp={readOnly ? undefined : onPointerUp} onPointerCancel={readOnly ? undefined : onPointerCancel}
             onDoubleClick={() => { if (draft?.mode === 'taps') finishDraft() }}
             data-testid="field" title={play.name}
           >
@@ -512,6 +527,11 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
                   className="border-l-4 border-primary bg-surface/95 px-4 py-2 text-sm font-medium text-muted shadow-sm">
                   {TOOL_INFO[tool].hint}
                 </motion.div>
+              ) : readOnly && !anim && !panelOpen ? (
+                <motion.div key="read-only" initial={{ y: -12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}
+                  className="border-l-4 border-primary bg-surface/95 px-4 py-2 text-sm font-semibold shadow-sm" data-testid="read-only-hint">
+                  {readOnlyReason ?? 'View only.'}
+                </motion.div>
               ) : null}
             </AnimatePresence>
           </div>
@@ -545,7 +565,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
           <AnimatePresence>
             {showKeys && <Shortcuts onClose={() => setShowKeys(false)} />}
           </AnimatePresence>
-        </main>
+        </section>
 
         {/* ------------------------------------------------ inspector */}
         <AnimatePresence initial={false}>
@@ -553,6 +573,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
             <motion.aside key="inspector" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={spring}
               className="absolute inset-y-0 right-0 z-20 flex w-[min(340px,88vw)] flex-col border-l border-line bg-surface shadow-xl lg:static lg:shadow-none"
               aria-label="Play details">
+              {readOnly ? <ReadOnlyPanel play={play} reason={readOnlyReason} /> : <>
               <div className="px-4 pt-3">
                 <Segmented label="Details" value={tab} onChange={setTab}
                   options={[{ id: 'play', label: 'Play' }, { id: 'player', label: selected ? `Player ${selected.pos}` : 'Player' }]} />
@@ -567,11 +588,12 @@ export function PlayEditor({ play: initialProp, onClose, onDelete }: PlayEditorP
                       commit={commit} onRemove={() => { commit((p) => removePlayer(p, selected.id)); setSel(null) }} />
                     : <p className="text-sm text-muted">Tap a player on the field to edit his alignment, assignment and ball role.</p>}
               </div>
+              </>}
             </motion.aside>
           )}
         </AnimatePresence>
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -614,6 +636,25 @@ function Section({ title, children, aside }: { title: string; children: ReactNod
 }
 
 const selectCls = `${inputCls} appearance-none pr-8`
+
+function ReadOnlyPanel({ play, reason }: { play: Play; reason?: string }) {
+  const rows: [string, string | undefined][] = [
+    ['Call #', play.callNumber?.toString()], ['Formation', play.formation || undefined], ['Concept', play.concept],
+    ['Type', play.type === 'rpo' ? 'RPO' : play.type ? play.type[0].toUpperCase() + play.type.slice(1) : undefined],
+  ]
+  return (
+    <div className="flex-1 overflow-y-auto p-4" data-testid="read-only-panel">
+      <p className="border-l-4 border-primary bg-surface-2 py-2 pr-3 pl-3 text-sm font-semibold">{reason ?? 'View only.'} Tap Animate to watch it run.</p>
+      <dl className="mt-4 grid grid-cols-[96px_1fr] gap-x-3 gap-y-2">
+        {rows.filter(([, v]) => v).map(([k, v]) => <div key={k} className="contents"><dt className="text-muted">{k}</dt><dd className="font-semibold">{v}</dd></div>)}
+      </dl>
+      {play.tags.length > 0 && (
+        <div className="mt-4 flex flex-wrap gap-1.5">{play.tags.map((t) => <span key={t} className="bg-primary-soft px-2 py-0.5 text-sm font-semibold text-on-primary-soft">{t}</span>)}</div>
+      )}
+      {play.notes && <><h3 className="mt-5 font-semibold">Coaching notes</h3><p className="mt-1 whitespace-pre-wrap">{play.notes}</p></>}
+    </div>
+  )
+}
 
 function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptions, onAddPlayer, onDelete }: {
   play: Play; commit: (fn: (p: Play) => Play) => void; replace: (fn: (p: Play) => Play) => void
