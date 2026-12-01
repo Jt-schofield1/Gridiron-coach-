@@ -9,9 +9,10 @@ import { converter, formatHex, parse, wcagContrast, type Oklch } from 'culori'
  * lightness in OKLCH (perceptually uniform) until it passes contrast checks.
  */
 
-const toOklch = converter('oklch')
+import type { Mode } from './applyTheme'
+export { applyTheme, themeKey, type Mode } from './applyTheme'
 
-export type Mode = 'light' | 'dark'
+const toOklch = converter('oklch')
 
 export interface TeamTheme {
   mode: Mode
@@ -138,10 +139,4 @@ export function buildTeamTheme(colors: string[], mode: Mode = 'light'): TeamThem
     { pair: 'primary-ui/bg', ratio: wcagContrast(primaryUi, bg), min: AA_UI },
   ]
   return { mode, vars, checks }
-}
-
-export function applyTheme(theme: TeamTheme, el: HTMLElement = document.documentElement) {
-  for (const [k, v] of Object.entries(theme.vars)) el.style.setProperty(k, v)
-  el.dataset.mode = theme.mode
-  el.style.colorScheme = theme.mode
 }

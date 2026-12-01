@@ -1,5 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion, type HTMLMotionProps } from 'motion/react'
 import { useId, type ReactNode } from 'react'
+import { Link, type LinkProps } from 'react-router'
 
 export const spring = { type: 'spring', stiffness: 420, damping: 34, mass: 0.8 } as const
 
@@ -12,6 +13,20 @@ export function Slab({ className = '', children, ...rest }: HTMLMotionProps<'but
       <span aria-hidden className="absolute inset-y-0 -right-2 w-1.5 -skew-x-12 bg-secondary" />
       <span className="relative flex items-center gap-2">{children as ReactNode}</span>
     </motion.button>
+  )
+}
+
+const MotionLink = motion.create(Link)
+
+/** Slab that navigates: same look as Slab, but a real link (one tab stop, opens in a new tab). */
+export function SlabLink({ className = '', children, to, ...rest }: Pick<LinkProps, 'to' | 'replace' | 'state' | 'children'> & { className?: string; 'data-testid'?: string }) {
+  return (
+    <MotionLink whileTap={{ scale: 0.96 }} transition={spring}
+      to={to} className={`group relative inline-flex min-h-12 items-center justify-center px-7 font-display text-xl text-on-primary ${className}`} {...rest}>
+      <span aria-hidden className="absolute inset-0 -skew-x-12 bg-primary transition-[filter] group-hover:brightness-110" />
+      <span aria-hidden className="absolute inset-y-0 -right-2 w-1.5 -skew-x-12 bg-secondary" />
+      <span className="relative flex items-center gap-2">{children as ReactNode}</span>
+    </MotionLink>
   )
 }
 
@@ -76,6 +91,15 @@ export function Chip({ on, onClick, children }: { on: boolean; onClick: () => vo
   )
 }
 
+/**
+ * The sliding active-state slab (nav, toggles). Layout animations write an inline `transform`,
+ * which would wipe a `-skew-x-12` class after the first slide; the skew is a motion value instead,
+ * so Motion composes it into every transform it writes.
+ */
+export function SlantPill({ layoutId, className = 'bg-primary' }: { layoutId: string; className?: string }) {
+  return <motion.span layoutId={layoutId} transition={spring} aria-hidden style={{ skewX: -12 }} className={`absolute inset-0 ${className}`} />
+}
+
 /** Single-select segmented control with a slanted pill that slides between options. */
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { id: T; label: ReactNode }[]; onChange: (v: T) => void; label: string }) {
   const id = useId()
@@ -84,7 +108,7 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
       {options.map((o) => (
         <button key={o.id} role="radio" aria-checked={value === o.id} onClick={() => onChange(o.id)}
           className={`relative min-h-11 px-4 font-semibold transition-colors ${value === o.id ? 'text-on-primary' : 'text-muted hover:text-ink'}`}>
-          {value === o.id && <motion.span layoutId={`seg-${id}`} transition={spring} aria-hidden className="absolute inset-0 -skew-x-12 bg-primary" />}
+          {value === o.id && <SlantPill layoutId={`seg-${id}`} />}
           <span className="relative">{o.label}</span>
         </button>
       ))}

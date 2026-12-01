@@ -1,22 +1,27 @@
-import { motion } from 'motion/react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { Box, ClipboardList, Cloud, CloudOff, Film, Home, LayoutGrid, RefreshCw, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
+import { Box, ClipboardList, Cloud, CloudOff, Film, Home, LayoutGrid, RefreshCw, Settings, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
 import { useApp } from './store'
-import { spring } from '../ui/kit'
+import { SlantPill } from '../ui/kit'
+import { useDocumentTitle } from './useDocumentTitle'
 import { canRead, ROLE_LABEL, type Kind } from '../sync/roles'
 import { statusLabel, useCloud, type SyncStatus } from '../sync/state'
 import { useRole } from '../sync/useRole'
 
 /** `needs`: hidden for roles that can't read that kind (players don't see the roster or film). */
-const NAV: { to: string; label: string; icon: LucideIcon; needs?: Kind }[] = [
-  { to: '/', label: 'Home', icon: Home },
-  { to: '/playbook', label: 'Playbook', icon: LayoutGrid },
-  { to: '/sim', label: '3D Sim', icon: Box },
-  { to: '/film', label: 'Film', icon: Film, needs: 'clip' },
-  { to: '/roster', label: 'Roster', icon: Users, needs: 'player' },
-  { to: '/depth', label: 'Depth chart', icon: ClipboardList },
-  { to: '/staff', label: 'Staff', icon: ShieldCheck },
+type Item = { to: string; label: string; short: string; icon: LucideIcon; needs?: Kind }
+const NAV: Item[] = [
+  { to: '/', label: 'Home', short: 'Home', icon: Home },
+  { to: '/playbook', label: 'Playbook', short: 'Playbook', icon: LayoutGrid },
+  { to: '/sim', label: '3D Sim', short: '3D Sim', icon: Box },
+  { to: '/film', label: 'Film', short: 'Film', icon: Film, needs: 'clip' },
+  { to: '/roster', label: 'Roster', short: 'Roster', icon: Users, needs: 'player' },
+  { to: '/depth', label: 'Depth chart', short: 'Depth', icon: ClipboardList },
+  { to: '/staff', label: 'Staff', short: 'Staff', icon: ShieldCheck },
 ]
+const SETTINGS: Item = { to: '/settings', label: 'Settings', short: 'Settings', icon: Settings }
+
+/** Title for routes whose pages don't set their own (see useDocumentTitle). */
+const titleFor = (path: string) => (path === '/' ? null : [...NAV, SETTINGS].find((n) => n.to !== '/' && path.startsWith(n.to))?.label ?? null)
 
 const STATUS_ICON: Record<SyncStatus, LucideIcon> = { local: CloudOff, paused: CloudOff, offline: CloudOff, syncing: RefreshCw, synced: Cloud, error: CloudOff }
 
@@ -45,41 +50,67 @@ const Stripes = () => (
   </div>
 )
 
+/** Focus ring in ink, offset off the slab, so it reads beside the team-color fill in light and dark (see .nav-ring). */
+const ring = 'nav-ring'
+
+function RouteTitle() {
+  useDocumentTitle(titleFor(useLocation().pathname))
+  return null
+}
+
+/** One nav entry: a 76px rail tile (icon over a short label) below lg, a full row from lg up. */
+function SideLink({ item, on }: { item: Item; on: boolean }) {
+  const { to, label, short, icon: Icon } = item
+  return (
+    <NavLink to={to} end={to === '/'} className={`relative flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-[11px] leading-none font-semibold lg:min-h-11 lg:flex-row lg:justify-start lg:gap-3 lg:px-3 lg:text-base ${on ? 'text-on-primary' : 'text-ink hover:text-primary-text'} ${ring}`}>
+      {on && <SlantPill layoutId="nav-slab" />}
+      <Icon size={20} className="relative shrink-0" strokeWidth={2.2} />
+      <span className="relative lg:hidden">{short}</span>
+      <span className="relative hidden lg:inline">{label}</span>
+    </NavLink>
+  )
+}
+
 export default function Shell() {
   const team = useApp((s) => s.team)!
   const { role, linked } = useRole()
   const nav = NAV.filter((n) => !n.needs || canRead(role, n.needs))
   const loc = useLocation()
   const active = (to: string) => (to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(to))
+  const initials = team.school.trim().split(/\s+/).filter((w) => !/^(high|school|middle|academy)$/i.test(w)).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'GC'
   return (
     <div className="flex h-full">
-      <nav className="relative hidden w-64 shrink-0 flex-col border-r border-line bg-surface py-6 pr-4 pl-7 md:flex" aria-label="Main">
+      <RouteTitle />
+      {/* md to lg (iPad portrait): 76px rail. lg up: full sidebar. Below md: bottom tab bar. */}
+      <nav className="relative hidden w-[76px] shrink-0 flex-col border-r border-line bg-surface py-4 pr-1 pl-3.5 md:flex lg:w-64 lg:py-6 lg:pr-4 lg:pl-7" aria-label="Main">
         <Stripes />
-        <div className="mb-8">
-          <div className="font-display text-3xl leading-[.9] text-balance">{team.school}</div>
-          <div className="mt-1 font-semibold text-primary-text">{team.mascot || 'Football'}</div>
+        <div className="mb-6 lg:mb-8">
+          <div aria-hidden className="mx-auto grid h-11 w-12 -skew-x-12 place-items-center bg-ink text-bg lg:hidden">
+            <span className="skew-x-12 font-display text-2xl">{initials}</span>
+          </div>
+          <div className="hidden lg:block">
+            <div className="font-display text-3xl leading-[.9] text-balance">{team.school}</div>
+            <div className="mt-1 font-semibold text-primary-text">{team.mascot || 'Football'}</div>
+          </div>
         </div>
-        <div className="grid gap-1">
-          {nav.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} className={`relative flex min-h-11 items-center gap-3 px-3 font-semibold transition-colors ${active(to) ? 'text-on-primary' : 'text-ink hover:text-primary-text'}`}>
-              {active(to) && <motion.span layoutId="nav-slab" transition={spring} className="absolute inset-0 -skew-x-12 bg-primary" />}
-              <Icon size={19} className="relative" strokeWidth={2.2} />
-              <span className="relative">{label}</span>
-            </NavLink>
-          ))}
+        <div className="grid gap-1.5 lg:gap-1">
+          {nav.map((n) => <SideLink key={n.to} item={n} on={active(n.to)} />)}
         </div>
-        <div className="mt-auto">
-          <div className="text-sm text-muted">{role === 'player' ? team.coachName : `Coach ${team.coachName.split(' ').slice(-1)[0]}`}{linked && role !== 'head' ? `, ${ROLE_LABEL[role].toLowerCase()}` : ''}</div>
-          <SyncStatusLine />
+        <div className="mt-auto grid gap-3">
+          <div className="hidden lg:block">
+            <div className="text-sm text-muted">{role === 'player' ? team.coachName : `Coach ${team.coachName.split(' ').slice(-1)[0]}`}{linked && role !== 'head' ? `, ${ROLE_LABEL[role].toLowerCase()}` : ''}</div>
+            <SyncStatusLine />
+          </div>
+          <SideLink item={SETTINGS} on={active(SETTINGS.to)} />
         </div>
       </nav>
       <main className="h-full min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-primary bg-surface px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] md:hidden" aria-label="Main">
-        {nav.map(({ to, label, icon: Icon }) => (
-          <NavLink key={to} to={to} className={`relative flex min-h-12 min-w-12 flex-col items-center justify-center gap-0.5 px-2 text-xs font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'}`}>
-            {active(to) && <motion.span layoutId="tab-slab" transition={spring} className="absolute inset-0 -skew-x-12 bg-primary" />}
+        {[...nav, SETTINGS].map(({ to, short, icon: Icon }) => (
+          <NavLink key={to} to={to} end={to === '/'} className={`relative flex min-h-12 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'} ${ring}`}>
+            {active(to) && <SlantPill layoutId="tab-slab" />}
             <Icon size={20} className="relative" />
-            <span className="relative">{label.split(' ')[0]}</span>
+            <span className="relative">{short}</span>
           </NavLink>
         ))}
       </nav>

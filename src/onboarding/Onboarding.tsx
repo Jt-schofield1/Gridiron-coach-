@@ -6,21 +6,16 @@ import { Check, ChevronLeft, Plus, Trash2, Upload, Wand2 } from 'lucide-react'
 import { db, uid } from '../data/db'
 import { topLevel, type Level, type Player, type Staff, type StaffRole, type Team } from '../data/types'
 import { useApp } from '../app/store'
-import { buildTeamTheme } from '../theme/teamTheme'
 import { Button, Chip, Field, FieldProgress, Group, inputCls, Jersey, Panel, Slab, Segmented, spring, Wipe } from '../ui/kit'
-import { PRESETS } from './colorPresets'
+import { ColorPicker, TeamPreview } from '../ui/teamLook'
+import { LEVELS, ROLES } from '../data/labels'
+import { ONBOARDING_DRAFT_KEY } from '../data/reset'
+import { useDocumentTitle } from '../app/useDocumentTitle'
 import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, SCHEMES, starterPlays } from '../playbook/formations'
 import type { PlayPlayer } from '../playbook/model'
 import { parseRoster } from '../roster/parseRoster'
 import { autoDepth } from '../roster/autoDepth'
 
-const LEVELS: { id: Level; label: string }[] = [
-  { id: 'middle', label: 'Middle school' }, { id: 'freshman', label: 'Freshman' }, { id: 'jv', label: 'JV' }, { id: 'varsity', label: 'Varsity' },
-]
-const ROLES: { id: StaffRole; label: string }[] = [
-  { id: 'head', label: 'Head coach' }, { id: 'oc', label: 'Offensive coordinator' }, { id: 'dc', label: 'Defensive coordinator' },
-  { id: 'stc', label: 'Special teams coordinator' }, { id: 'position', label: 'Position coach' }, { id: 'assistant', label: 'Assistant / manager' },
-]
 const GOALS = ['Save time on film', 'Install plays faster', 'Teach players visually', 'Organize the depth chart', 'Scout opponents', 'Run the feeder program']
 
 interface Draft {
@@ -32,17 +27,39 @@ interface Draft {
 }
 
 const STEPS = ['You', 'Program', 'Colors', 'Schemes', 'Staff', 'Roster', 'Build'] as const
+const BUILD = STEPS.length - 1
+
+const BLANK: Draft = {
+  coachName: '', coachRole: 'head', school: '', mascot: '', state: '', levels: ['varsity'], colors: ['#1D4ED8', '#FFFFFF'],
+  mode: 'light', offense: 'spread', defense: '43', terminology: 'words', goals: [], staff: [], rosterText: '',
+}
+
+/** The in-progress draft lives in sessionStorage so a reload (or Safari dropping the tab) doesn't start over. */
+const DRAFT_KEY = ONBOARDING_DRAFT_KEY
+function restore(): { step: number; d: Draft } {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? 'null') as { step?: number; d?: Partial<Draft> } | null
+    if (saved?.d) return { step: Math.min(Math.max(0, saved.step ?? 0), BUILD - 1), d: { ...BLANK, ...saved.d } }
+  } catch { /* corrupt or blocked storage: start fresh */ }
+  return { step: 0, d: BLANK }
+}
 
 export default function Onboarding() {
+  useDocumentTitle('Set up your program')
   const nav = useNavigate()
   const { setTeam, previewColors } = useApp()
-  const [step, setStep] = useState(0)
+  const [initial] = useState(restore)
+  const [step, setStep] = useState(initial.step)
   const [dir, setDir] = useState(1)
-  const [d, setD] = useState<Draft>({
-    coachName: '', coachRole: 'head', school: '', mascot: '', state: '', levels: ['varsity'], colors: ['#1D4ED8', '#FFFFFF'],
-    mode: 'light', offense: 'spread', defense: '43', terminology: 'words', goals: [], staff: [], rosterText: '',
-  })
+  const [d, setD] = useState<Draft>(initial.d)
   const up = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }))
+  const done = useRef(false)
+
+  // Never persist the Build step: reloading there must not run the build a second time.
+  useEffect(() => {
+    if (done.current || step >= BUILD) return
+    try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ step, d })) } catch { /* storage full or blocked */ }
+  }, [step, d])
 
   useEffect(() => { previewColors(d.colors, d.mode) }, [d.colors, d.mode, previewColors])
 
@@ -76,13 +93,15 @@ export default function Onboarding() {
       await db.staff.bulkPut(staff); await db.players.bulkPut(players); await db.plays.bulkPut(plays); await db.depth.bulkPut(depth)
     })
     await setTeam(team)
+    done.current = true
+    try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
     return { staff: staff.length, players: players.length, plays: plays.length, depth: depth.length }
   }
 
   const [leaving, setLeaving] = useState(false)
   const enter = () => { setLeaving(true); setTimeout(() => nav('/'), 420) }
   return (
-    <div className="min-h-full bg-bg">
+    <main className="min-h-full bg-bg">
       {leaving && <Wipe k="enter" />}
       <div className="mx-auto max-w-7xl px-5 pt-6 lg:px-10">
         <FieldProgress step={step} total={STEPS.length} endzone={d.mascot || d.school || 'Endzone'} />
@@ -119,9 +138,13 @@ export default function Onboarding() {
             </div>
           )}
         </div>
-        <aside className="hidden lg:block"><LivePreview d={d} rosterCount={roster.length} /></aside>
+        <aside className="hidden lg:block" aria-label="Preview">
+          <div className="sticky top-8">
+            <TeamPreview school={d.school} mascot={d.mascot} coachName={d.coachName} levels={d.levels.length} players={roster.length} coaches={d.staff.length + 1} />
+          </div>
+        </aside>
       </div>
-    </div>
+    </main>
   )
 }
 
@@ -177,45 +200,10 @@ function StepProgram({ d, up }: StepProps) {
 }
 
 function StepColors({ d, up }: StepProps) {
-  const theme = useMemo(() => buildTeamTheme(d.colors, d.mode), [d.colors, d.mode])
-  const allPass = theme.checks.every((c) => c.ratio >= c.min)
-  const setColor = (i: number, v: string) => { const c = [...d.colors]; c[i] = v; up({ colors: c }) }
   return (
     <div>
       <H title="Team colors" sub="Pick up to three. The whole app repaints in your colors and stays readable whatever you choose." />
-      <div className="max-w-xl">
-        <div className="flex flex-wrap items-end gap-5">
-          {d.colors.map((c, i) => (
-            <motion.div key={i} layout transition={spring} className="flex flex-col items-start gap-1.5">
-              <label className="relative h-28 w-20 -skew-x-12 cursor-pointer border-2 border-ink/10 shadow-[6px_6px_0_var(--border)]" style={{ background: c }}>
-                <input type="color" aria-label={`${['Primary', 'Secondary', 'Trim'][i]} color`} value={c} onChange={(e) => setColor(i, e.target.value)} className="absolute inset-0 size-full cursor-pointer opacity-0" />
-              </label>
-              <div className="flex items-center gap-1">
-                <span className="text-sm font-semibold">{['Primary', 'Secondary', 'Trim'][i]}</span>
-                {d.colors.length > 1 && (
-                  <button aria-label={`Remove ${['primary', 'secondary', 'trim'][i]} color`} className="grid size-11 place-items-center text-muted hover:text-ink" onClick={() => up({ colors: d.colors.filter((_, j) => j !== i) })}><Trash2 size={16} /></button>
-                )}
-              </div>
-            </motion.div>
-          ))}
-          {d.colors.length < 3 && (
-            <button className="mb-12 grid h-28 w-20 -skew-x-12 place-items-center border-2 border-dashed border-line text-muted hover:border-ink hover:text-ink" aria-label="Add a color" onClick={() => up({ colors: [...d.colors, '#888888'] })}><Plus className="skew-x-12" /></button>
-          )}
-        </div>
-        <p className="mt-2 flex items-center gap-2 font-semibold text-primary-text">
-          <Check size={18} />{allPass ? 'Every screen stays readable in these colors.' : 'Adjusting shades so every screen stays readable.'}
-        </p>
-        <h2 className="mt-9 mb-3 font-semibold">Or start from a classic combo</h2>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
-          {PRESETS.map((p) => (
-            <button key={p.name} onClick={() => up({ colors: p.colors })} className="group flex min-h-12 items-center gap-3 text-left font-medium">
-              <span className="flex h-7 w-12 -skew-x-12 overflow-hidden border border-line transition-transform group-hover:-translate-y-0.5">{p.colors.map((c) => <span key={c} className="flex-1" style={{ background: c }} />)}</span>
-              <span className="group-hover:underline">{p.name}</span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-8"><Segmented label="Appearance" value={d.mode} onChange={(v) => up({ mode: v })} options={[{ id: 'light', label: 'Light' }, { id: 'dark', label: 'Dark, for night games' }]} /></div>
-      </div>
+      <div className="max-w-xl"><ColorPicker colors={d.colors} mode={d.mode} onChange={up} /></div>
     </div>
   )
 }
@@ -366,39 +354,6 @@ function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: n
         </motion.div>
       )}
     </div>
-  )
-}
-
-function LivePreview({ d, rosterCount }: { d: Draft; rosterCount: number }) {
-  const name = d.school || 'Your school'
-  const last = d.coachName.trim().split(' ').slice(-1)[0] || 'Coach'
-  return (
-    <div className="sticky top-8">
-      <JerseyArt num={rosterCount || 1} name={last} />
-      <div className="mt-5 -skew-x-12 bg-primary px-5 py-3 text-on-primary">
-        <div className="skew-x-12">
-          <div className="font-display text-3xl leading-none">{name}</div>
-          <div className="text-sm">{d.mascot ? `${d.mascot} football` : 'Football'}{d.levels.length ? `, ${d.levels.length} level${d.levels.length > 1 ? 's' : ''}` : ''}</div>
-        </div>
-      </div>
-      <div className="ml-4 inline-flex -skew-x-12 bg-secondary px-4 py-1.5 text-on-secondary">
-        <span className="skew-x-12 font-semibold">{rosterCount} players, {d.staff.length + 1} coach{d.staff.length ? 'es' : ''}</span>
-      </div>
-    </div>
-  )
-}
-
-/** Home jersey rendered in the chosen colors: body primary, numerals secondary with tertiary outline. */
-function JerseyArt({ num, name }: { num: number; name: string }) {
-  return (
-    <motion.svg viewBox="0 0 300 300" className="w-full drop-shadow-[0_18px_30px_rgb(0_0_0/.18)]" aria-label="Jersey preview" layout>
-      <path d="M95 30 Q150 55 205 30 L265 60 L290 130 L245 145 L240 280 L60 280 L55 145 L10 130 L35 60 Z" fill="var(--raw-1)" stroke="var(--raw-3)" strokeWidth="3" />
-      <path d="M95 30 Q150 70 205 30" fill="none" stroke="var(--raw-2)" strokeWidth="10" />
-      <path d="M35 60 L10 130 L55 145 Z M265 60 L290 130 L245 145 Z" fill="var(--raw-2)" opacity=".9" />
-      <path d="M22 100 L52 112 M278 100 L248 112" stroke="var(--raw-3)" strokeWidth="6" />
-      <text x="150" y="112" textAnchor="middle" fontFamily="Archivo Variable" fontStretch="62%" fontWeight="800" fontSize="22" fill="var(--raw-2)" letterSpacing="2">{name.toUpperCase().slice(0, 14)}</text>
-      <text x="150" y="238" textAnchor="middle" fontFamily="Graduate" fontSize="118" fill="var(--raw-2)" stroke="var(--raw-3)" strokeWidth="5" paintOrder="stroke">{num}</text>
-    </motion.svg>
   )
 }
 
