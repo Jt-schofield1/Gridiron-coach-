@@ -61,8 +61,12 @@ jobs:
       - name: Fetch NFL sets (CC BY 4.0, Roboflow)
         if: env.ROBOFLOW_API_KEY != ''
         run: |
-          node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles > /tmp/data/nfl-roles.path
-          node scripts/detector/roboflow.mjs --project=darshana/nfl-player-detection-06af8 --out=/tmp/data/nfl-players > /tmp/data/nfl-players.path
+          # which workspace the key belongs to (name only; the key itself is masked)
+          curl -s "https://api.roboflow.com/?api_key=$ROBOFLOW_API_KEY" | jq -c '{workspace, welcome: (.welcome // null)}' || true
+          # one set failing (renamed, made private) must not hide the other
+          node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles > /tmp/data/nfl-roles.path || rm -f /tmp/data/nfl-roles.path
+          node scripts/detector/roboflow.mjs --project=darshana/nfl-player-detection-06af8 --out=/tmp/data/nfl-players > /tmp/data/nfl-players.path || rm -f /tmp/data/nfl-players.path
+          ls /tmp/data/*.path 2>/dev/null || { echo 'no NFL set could be fetched'; exit 1; }
       - name: Eval
         run: |
           mkdir -p /tmp/results
