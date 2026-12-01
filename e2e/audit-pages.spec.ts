@@ -41,6 +41,8 @@ test('depth chart: drag by the grip still reorders', async ({ page }) => {
   await page.goto('/depth')
   await page.getByRole('button', { name: 'Build from roster' }).click()
   const qb = page.getByRole('region', { name: 'QB', exact: true })
+  // the build writes to IndexedDB and the list fills in a moment later; read it once both QBs are listed
+  await expect.poll(() => slotNames(page, 'QB').then((n) => n.length)).toBeGreaterThanOrEqual(2)
   const before = await slotNames(page, 'QB')
   const from = (await qb.getByTestId('depth-grip').nth(1).boundingBox())!
   const to = (await qb.getByTestId('depth-row').first().boundingBox())!
