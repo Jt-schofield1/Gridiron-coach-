@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -16,11 +17,16 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --trace off
         env: { CI: '1' }
-  # The real RF-DETR model from Hugging Face, in headless Chromium on WASM. GitHub runners can
-  # reach huggingface.co (the dev sandbox cannot), so this is where the real model gets exercised.
+  # The real RF-DETR models from Hugging Face, in headless Chromium on WASM (runners have no GPU),
+  # one job per tier. GitHub runners can reach huggingface.co (the dev sandbox cannot), so this is
+  # where the real models get exercised: download, breakdown, then a cached re-run with the host blocked.
   real-model:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [fast, balanced, accurate]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,7 +34,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test e2e/film.spec.ts --project laptop -g "real AI model" --trace off
-        env: { CI: '1', REAL_MODEL: '1' }
+        env: { CI: '1', REAL_MODEL: '1', REAL_MODEL_TIER: '${{ matrix.tier }}' }
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: real-model-screens, path: docs/screenshots/film-room-model-*.png, if-no-files-found: ignore }
+        with: { name: 'real-model-screens-${{ matrix.tier }}', path: 'docs/screenshots/film-room-model-*.png', if-no-files-found: ignore }

@@ -136,7 +136,7 @@ export const useRunner = create<RunState>((set, get) => ({
         await db.filmPlays.bulkPut(plays)
         await db.films.update(film.id, {
           duration: result.info.duration || film.duration,
-          analysis: { at: Date.now(), backend: usedTier ? `${TIERS[usedTier].model}, ${result.timings.backend}` : result.timings.backend, basic, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000) },
+          analysis: { at: Date.now(), backend: usedTier ? `${TIERS[usedTier].model}, ${result.timings.backend}` : result.timings.backend, basic, tier: usedTier ?? undefined, msPerFrame: result.timings.detectFrames ? Math.round(result.timings.detectMs / result.timings.detectFrames) : undefined, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000) },
         })
       })
       set({ stage: null, progress: 1, filmId: null })

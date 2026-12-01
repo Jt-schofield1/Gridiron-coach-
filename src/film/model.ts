@@ -42,7 +42,7 @@ export interface Film {
   height?: number
   calibration?: Calibration
   /** last breakdown run */
-  analysis?: { at: number; backend: string; basic: boolean; plays: number; seconds: number }
+  analysis?: { at: number; backend: string; basic: boolean; plays: number; seconds: number; /** detector tier used (models.ts TierId) */ tier?: string; /** mean detector time per sampled frame */ msPerFrame?: number }
   createdAt: number
 }
 
