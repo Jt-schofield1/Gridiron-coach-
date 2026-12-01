@@ -13,7 +13,7 @@ on:
       proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
       proposal_set: { description: 'set for proposals', default: 'commons' }
       proposal_tier: { description: 'tier for proposals', default: 'accurate' }
-      tiles: { description: 'tiling modes to compare: off, rN (N rows of tiles + full frame), @W = read frames W px wide', default: 'off,r1,r2,r2@1920' }
+      tiles: { description: 'tiling modes to compare: off, rN (N rows of tiles + full frame), @W = read frames W px wide', default: 'off,r1,r2' }
       soccer_limit: { description: 'max soccer images (tiled passes are slow; 0 = all 130)', default: '40' }
   push:
     branches: [feat/detector-v2]
@@ -30,7 +30,7 @@ jobs:
     env:
       TIER: ${{ matrix.tier }}
       TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
-      TILES: ${{ inputs.tiles || 'off,r1,r2,r2@1920' }}
+      TILES: ${{ inputs.tiles || 'off,r1,r2' }}
       SOCCER_LIMIT: ${{ inputs.soccer_limit || '40' }}
       NORMS: ${{ inputs.norms || 'imagenet' }}
       LIMIT: ${{ inputs.limit || '0' }}
@@ -93,6 +93,11 @@ jobs:
                 --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
             fi
           done
+          # nfl-amfb frames were exported squashed to 640x640; also score them restored to 16:9 broadcast shape
+          if [ -f /tmp/data/nfl-amfb.path ]; then
+            node scripts/detector/eval.mjs --coco=$(cat /tmp/data/nfl-amfb.path) --name=nfl-amfb-16x9-cc-by --stretch=16:9 \
+              --tiers=$TIER --norms=$NORMS --tiles=off,r1 --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/nfl-amfb-16x9.json
+          fi
           if [ -d /tmp/data/soccer ]; then
             node scripts/detector/eval.mjs --coco=/tmp/data/soccer/_annotations.coco.json --name=soccer-broadcast-cc-by \
               --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$SOCCER_LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json

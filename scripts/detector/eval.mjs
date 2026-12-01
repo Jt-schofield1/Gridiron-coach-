@@ -8,12 +8,14 @@
  *   node scripts/detector/eval.mjs --coco=DIR/_annotations.coco.json --name=set \
  *     [--tiers=fast,balanced,accurate] [--norms=imagenet,none] [--threads=1] [--limit=N] \
  *     [--cache=/tmp/models] [--out=results.json] [--proposals=N] [--modelFile=local.onnx] \
- *     [--tiles=off,r1,r2@1920]
+ *     [--tiles=off,r1,r2@1920] [--stretch=16:9]
  *
  * Images are scaled to at most 960 px wide first, like the film pipeline (detectWidth).
  * --tiles compares sliced inference (src/film/ai/tiles.ts, the same code the app runs):
  *   off = one pass on the whole frame; rN = N rows of overlapping square tiles + the full frame;
  *   @W = read the frame at W px wide instead of 960 (what the app does when tiling is on).
+ * --stretch=W:H resizes every image to that aspect first (boxes scale with it): for sets that were
+ *   squashed to squares on export, to see the frame the way the app would (16:9 film).
  * Diagnostics on stderr: categories, ground-truth box sizes, and recall split by box size.
  * Ground truth = every COCO category except balls and Roboflow's root category.
  * Prints one `RESULT {json}` line per tier x normalisation; --out also writes them to a file.
@@ -82,14 +84,19 @@ if (limit) images = images.slice(0, limit)
   console.error(`${setName} categories: ${coco.categories.map((c) => `${c.id}:${c.name}${ignoreCat.has(c.id) ? ' (ignored)' : ''}=${n.get(c.id) ?? 0}`).join(', ')}`)
 }
 
+const stretch = arg('stretch')?.split(':').map(Number)
 async function loadImage(im, maxWidth = DETECT_WIDTH) {
-  const scale = Math.min(1, maxWidth / im.width)
-  const width = Math.round(im.width * scale)
+  const srcW = stretch ? Math.round((im.height * stretch[0]) / stretch[1]) : im.width
+  const scale = Math.min(1, maxWidth / srcW)
+  const width = Math.round(srcW * scale)
   const height = Math.round(im.height * scale)
+  const sx = width / im.width
+  const sy = height / im.height
   const { data } = await sharp(join(imgDir, im.file_name)).rotate().resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
-  const gt = (gtByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
-  const ignore = (ignoreByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
-  return { ignore, px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt, scale }
+  const gt = (gtByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * sx, y: y * sy, w: w * sx, h: h * sy }))
+  const ignore = (ignoreByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * sx, y: y * sy, w: w * sx, h: h * sy }))
+  // size buckets stay on the original (un-stretched) pixels: scale = sqrt(sx * sy) keeps area
+  return { ignore, px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt, scale: Math.sqrt(sx * sy) }
 }
 
 // ---------- models

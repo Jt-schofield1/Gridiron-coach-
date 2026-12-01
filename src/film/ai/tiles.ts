@@ -27,13 +27,14 @@ export interface TileOptions {
   /**
    * Body-part fragments: an upscaled tile often boxes a player's torso or legs as well as the
    * whole player. A box at least `fragmentInside` inside a same-class box and no bigger than
-   * `fragmentArea` of it is dropped. Set fragmentInside to 1.01 to turn this off.
+   * `fragmentArea` of it is dropped. Off by default (fragmentInside > 1): measured, it removed
+   * real players inside loose boxes (large-player recall 100% -> 65%) for little precision gain.
    */
   fragmentInside: number
   fragmentArea: number
 }
 
-export const DEFAULT_TILES: TileOptions = { rows: 1, overlap: 0.2, fullFrame: true, mergeIou: 0.55, fragmentInside: 0.8, fragmentArea: 0.6 }
+export const DEFAULT_TILES: TileOptions = { rows: 1, overlap: 0.2, fullFrame: true, mergeIou: 0.55, fragmentInside: 1.01, fragmentArea: 0.6 }
 
 /**
  * Square tiles covering a W x H frame: `rows` rows, as many columns as needed to keep at
