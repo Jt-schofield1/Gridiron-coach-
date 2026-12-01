@@ -1,0 +1,26 @@
+/* Printable scouting sheet. On screen it is hidden; when printing, it is the only thing on the page. */
+.scout-print { display: none; }
+
+@media print {
+  @page { size: letter; margin: 0.4in 0.45in; }
+  html, body, #root { height: auto !important; overflow: visible !important; }
+  body { background: none !important; }
+  body > *:not(.scout-print) { display: none !important; }
+  .scout-print {
+    display: block;
+    /* Re-resolve the theme tokens against the light palette set on this element. */
+    --color-bg: var(--bg); --color-surface: var(--surface); --color-surface-2: var(--surface-2); --color-line: var(--border);
+    --color-ink: var(--text); --color-muted: var(--muted); --color-primary: var(--primary); --color-on-primary: var(--on-primary);
+    --color-primary-text: var(--primary-text); --color-primary-ui: var(--primary-ui); --color-primary-soft: var(--primary-soft);
+    --color-on-primary-soft: var(--on-primary-soft); --color-secondary: var(--secondary); --color-on-secondary: var(--on-secondary);
+    --color-secondary-text: var(--secondary-text); --color-tertiary: var(--tertiary); --color-on-tertiary: var(--on-tertiary);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 9pt;
+    line-height: 1.25;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .scout-print .sp-page-break { break-before: page; }
+  .scout-print .sp-keep { break-inside: avoid; }
+}

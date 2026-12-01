@@ -8,6 +8,7 @@ import type { Level } from '../data/types'
 import type { Play } from '../playbook/model'
 import type { Hash, PlayKind } from './ai/tendencies'
 import type { FieldPoint, PlaySegment, TeamLabel, TrackHistory } from './ai/types'
+import type { Backfield, Concept, MotionKind, Personnel, Side } from './scout/vocab'
 
 export type FilmType = 'game' | 'practice' | 'scout'
 
@@ -61,6 +62,16 @@ export interface PlayTags {
   /** linked playbook play id */
   playbookId?: string
   note?: string
+  // Scouting detail. All optional: older records and quick tagging still work without them.
+  personnel?: Personnel
+  /** pre-snap motion; 'none' means the coach checked and there was none */
+  motion?: MotionKind
+  /** side the motion man was heading at the snap (offense's view) */
+  motionTo?: Side
+  backfield?: Backfield
+  /** formation strength (offense's view) */
+  strength?: Side
+  concept?: Concept
 }
 
 export type FilmResult = 'first-down' | 'touchdown' | 'incomplete' | 'turnover' | 'penalty' | 'no-gain'
@@ -73,6 +84,10 @@ export interface Suggestion {
   playType?: { type: 'run' | 'pass'; confidence: number }
   hash?: Hash
   yardLine?: number
+  personnel?: { code: Personnel; confidence: number; detail: string }
+  strength?: { side: Side; confidence: number }
+  backfield?: { set: Backfield; confidence: number }
+  motion?: { kind: MotionKind; to?: Side; confidence: number; detail: string }
   warnings: string[]
   /** reconstructed offense (both teams in players) for the playbook */
   play?: Play
