@@ -30,10 +30,13 @@ const api = async (path) => {
 
 const info = await api(project)
 const licence = String(info.project?.license ?? info.license ?? '')
-console.error(`${project}: licence "${licence}", ${info.versions?.length ?? 0} versions`)
+// `project.versions` is a count; `versions` (when present) is the list of version records.
+const arr = (x) => (Array.isArray(x) ? x : [])
+const count = Number(info.project?.versions) || arr(info.versions).length
+console.error(`${project}: licence "${licence}", ${count} versions`)
 if (!/cc by 4\.0|public domain|cc0/i.test(licence)) throw new Error(`refusing ${project}: licence "${licence}" is not CC BY 4.0 / public domain`)
 // Universe projects don't always list versions on the project record: fall back to probing 1..20.
-const listed = [...(info.versions ?? []), ...(info.project?.versions ?? [])].map((v) => Number(String(v.id ?? v).split('/').pop())).filter(Number.isFinite)
+const listed = [...arr(info.versions), ...arr(info.project?.versions)].map((v) => Number(String(v.id ?? v).split('/').pop())).filter(Number.isFinite)
 let version = arg('version') ?? (listed.length ? String(Math.max(...listed)) : undefined)
 if (!version) {
   console.error(`${project}: no versions listed (keys: ${Object.keys(info.project ?? info).join(',')}); probing`)
