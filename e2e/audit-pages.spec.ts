@@ -68,7 +68,8 @@ test('roster: import pasted rows with a preview, merging matches', async ({ page
   await dialog.getByTestId('import-commit').click()
   await expect(dialog).toBeHidden()
   await expect(page.getByTestId('roster-list').locator('li')).toHaveCount(12)
-  await expect(page.getByRole('status')).toContainText('depth chart is unchanged')
+  // no depth chart in this seed, so nothing is placed and the toast says the order didn't change
+  await expect(page.getByTestId('roster-toast')).toContainText('Added 2 and updated 1. The depth chart order is unchanged.')
   // Filters: position chip.
   await page.getByRole('group', { name: 'Position filter' }).getByRole('button', { name: 'TE', exact: true }).click()
   await expect(page.getByTestId('roster-list').locator('li')).toHaveCount(1)
