@@ -1,5 +1,5 @@
 import type { Level, Player } from '../data/types'
-import { topLevel } from '../data/types'
+import { defaultLevel, levelFor } from '../data/level'
 import { parseRoster } from './parseRoster'
 
 export type ImportRow =
@@ -19,7 +19,8 @@ export function planImport(text: string, existing: Player[], levels: Level[], ne
   const parsed = parseRoster(text)
   const taken = new Set<string>()
   // A grade only picks the level when the team actually runs that level.
-  const level = (g: number | undefined, guess: Level): Level => (g !== undefined && levels.includes(guess) ? guess : topLevel(levels))
+  const fallback = defaultLevel(levels)
+  const level = (g: number | undefined, guess: Level): Level => levelFor({ grade: g, level: guess }, levels, fallback)
   return parsed.map((r): ImportRow => {
     const match = existing.find((p) => !taken.has(p.id) && nameKey(p) === nameKey(r) && (p.number === undefined || r.number === undefined || p.number === r.number))
     if (!match) return { kind: 'new', player: { ...r, id: newId(), level: level(r.grade, r.level) } }

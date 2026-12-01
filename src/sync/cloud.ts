@@ -106,21 +106,6 @@ export async function completeEmailLink(email: string, href: string) {
   localStorage.removeItem(EMAIL_KEY)
 }
 
-export async function signInWithGoogle() {
-  const c = await need()
-  const provider = new c.au.GoogleAuthProvider()
-  // Popups can't report back to a cross-origin-isolated page; the sign-in pages aren't isolated, but be safe.
-  if ((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated) return c.au.signInWithRedirect(c.auth, provider)
-  try {
-    await c.au.signInWithPopup(c.auth, provider)
-  } catch (e) {
-    const code = (e as { code?: string }).code
-    // iPad home-screen apps and strict popup blockers: fall back to a full-page redirect.
-    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') await c.au.signInWithRedirect(c.auth, provider)
-    else throw e
-  }
-}
-
 export async function signOut() {
   const c = await need()
   await c.au.signOut(c.auth)

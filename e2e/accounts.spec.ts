@@ -11,6 +11,7 @@ async function onboard(page: Page) {
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
   await page.getByPlaceholder('Eagles').fill('Hawks')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   await page.getByTestId('next').click()
   await page.getByTestId('next').click()
   await page.getByTestId('next').click()

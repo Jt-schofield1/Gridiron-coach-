@@ -6,7 +6,9 @@ import { Check, RotateCcw } from 'lucide-react'
 import { db } from '../data/db'
 import { LEVELS, ROLES } from '../data/labels'
 import { eraseLocalData } from '../data/reset'
-import type { Team } from '../data/types'
+import type { Level, Team } from '../data/types'
+import { nearestLevel } from '../data/level'
+import { autoDepth } from '../roster/autoDepth'
 import { useApp } from '../app/store'
 import { useDocumentTitle } from '../app/useDocumentTitle'
 import { Button, Chip, Field, Group, HashRule, inputCls, Segmented, spring } from '../ui/kit'
@@ -29,6 +31,21 @@ export default function SettingsPage() {
     await setTeam({ ...cur, ...patch })
     setSaved(Date.now())
   }
+
+  /** Turn a level off: its players move to the closest remaining level, whose depth chart is built if it has none. */
+  const dropLevel = async (gone: Level) => {
+    const levels = team.levels.filter((x) => x !== gone)
+    const to = nearestLevel(gone, levels)
+    const moved = await db.transaction('rw', [db.players, db.depth], async () => {
+      const n = await db.players.where('level').equals(gone).modify({ level: to })
+      const hasCharts = (await db.depth.filter((c) => c.id.endsWith(`-${to}`)).count()) > 0
+      if (n && !hasCharts) await db.depth.bulkPut(autoDepth(await db.players.toArray(), to))
+      return n
+    })
+    await save({ levels })
+    if (moved) setNote(`${moved} player${moved === 1 ? '' : 's'} moved to ${LEVELS.find((x) => x.id === to)!.label}.`)
+  }
+  const [note, setNote] = useState<string | null>(null)
 
   // Text fields keep what's typed; the team record only takes values that are valid.
   const [text, setText] = useState({ school: team.school, mascot: team.mascot, state: team.state ?? '', coachName: team.coachName })
@@ -63,17 +80,19 @@ export default function SettingsPage() {
                 <Field label="Mascot"><input className={inputCls} value={text.mascot} onChange={(e) => edit('mascot', e.target.value)} placeholder="Eagles" /></Field>
                 <Field label="State"><input className={inputCls} value={text.state} onChange={(e) => edit('state', e.target.value)} placeholder="OH" maxLength={20} /></Field>
               </div>
-              <Group label="Levels you coach" hint={team.levels.length === 1 ? 'Keep at least one level. Players stay on their level either way.' : 'Players stay on their level either way.'}>
+              <Group label="Levels you coach" hint={team.levels.length === 1 ? 'Keep at least one level.' : 'Turning a level off moves its players to the closest level you still coach.'}>
                 <div className="flex flex-wrap gap-2">
                   {LEVELS.map((l) => {
                     const on = team.levels.includes(l.id)
                     return <Chip key={l.id} on={on} onClick={() => {
                       if (on && team.levels.length === 1) return
-                      void save({ levels: on ? team.levels.filter((x) => x !== l.id) : LEVELS.map((x) => x.id).filter((x) => x === l.id || team.levels.includes(x)) })
+                      if (on) void dropLevel(l.id)
+                      else void save({ levels: LEVELS.map((x) => x.id).filter((x) => x === l.id || team.levels.includes(x)) })
                     }}>{l.label}</Chip>
                   })}
                 </div>
               </Group>
+              {note && <p role="status" className="text-sm font-semibold">{note}</p>}
             </div>
           </Section>
 
