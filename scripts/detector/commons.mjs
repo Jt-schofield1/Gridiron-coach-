@@ -17,7 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const arg = (k, d) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=').slice(1).join('=') ?? d
 const outDir = resolve(arg('out', '/tmp/commons-pd'))
 const WIDTH = 1280
-const UA = 'gridiron-coach-detector-eval/1.0 (GitHub Actions; non-commercial evaluation)'
+const UA = 'gridiron-coach-detector-eval/1.0 (GitHub Actions)'
 const list = JSON.parse(readFileSync(join(here, 'commons-pd.json'), 'utf8'))
 mkdirSync(outDir, { recursive: true })
 

@@ -9,7 +9,10 @@ on:
       tiers: { description: 'tiers to run', default: 'fast,balanced,accurate' }
       norms: { description: 'input normalisations to compare (imagenet,none)', default: 'imagenet,none' }
       limit: { description: 'max images per set (0 = all)', default: '0' }
+      sets: { description: 'datasets: commons (American football, public domain), soccer (CC BY 4.0 proxy)', default: 'commons,soccer' }
       proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
+      proposal_set: { description: 'set for proposals', default: 'commons' }
+      proposal_tier: { description: 'tier for proposals', default: 'accurate' }
   push:
     branches: [feat/detector-v2]
     paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**', 'src/film/ai/models.ts', 'src/film/ai/preprocess.ts']
@@ -21,7 +24,10 @@ jobs:
       TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
       NORMS: ${{ inputs.norms || 'imagenet,none' }}
       LIMIT: ${{ inputs.limit || '0' }}
+      SETS: ${{ inputs.sets || 'commons,soccer' }}
       PROPOSALS: ${{ inputs.proposals || '0' }}
+      PROPOSAL_SET: ${{ inputs.proposal_set || 'commons' }}
+      PROPOSAL_TIER: ${{ inputs.proposal_tier || 'accurate' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,23 +41,37 @@ jobs:
           done
       - uses: actions/cache@v4
         with: { path: /tmp/models, key: "rfdetr-${{ hashFiles('src/film/ai/models.ts') }}" }
-      # Football-Player-Detection v3 (Augmented Startups, Roboflow Universe), CC BY 4.0, mirrored on
-      # Hugging Face as keremberke/football-object-detection. Test split: 130 broadcast frames.
-      - name: Fetch dataset (CC BY 4.0)
+      # American football: US-government (public-domain) game photos on Wikimedia Commons, people boxed
+      # by hand in scripts/detector/commons-pd.json. commons.mjs re-checks each licence when fetching.
+      - name: Fetch American football set (public domain)
+        if: contains(env.SETS, 'commons')
+        run: node scripts/detector/commons.mjs --out=/tmp/data/commons
+      # Proxy for wide broadcast shots: Football-Player-Detection v3 (Augmented Startups, Roboflow
+      # Universe, CC BY 4.0), mirrored on Hugging Face as keremberke/football-object-detection. It is
+      # association football (soccer), not American football. Test split: 130 frames, 1280x720.
+      - name: Fetch soccer broadcast set (CC BY 4.0)
+        if: contains(env.SETS, 'soccer')
         run: |
-          mkdir -p /tmp/data/kucab && cd /tmp/data/kucab
+          mkdir -p /tmp/data/soccer && cd /tmp/data/soccer
           curl -sfL -o test.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip
           unzip -q test.zip && rm test.zip && ls | wc -l
       - name: Eval
         run: |
-          node scripts/detector/eval.mjs --coco=/tmp/data/kucab/_annotations.coco.json --name=football-player-detection-v3-test \
-            --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results.json | grep -v '^IMG'
+          mkdir -p /tmp/results
+          if [ -d /tmp/data/commons ]; then
+            node scripts/detector/eval.mjs --coco=/tmp/data/commons/_annotations.coco.json --name=american-football-pd \
+              --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
+          fi
+          if [ -d /tmp/data/soccer ]; then
+            node scripts/detector/eval.mjs --coco=/tmp/data/soccer/_annotations.coco.json --name=soccer-broadcast-cc-by \
+              --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json
+          fi
       - name: Report
-        run: node scripts/detector/report.mjs /tmp/results.json | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node scripts/detector/report.mjs /tmp/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Proposals (hand-checking)
         if: env.PROPOSALS != '0'
         run: |
-          node scripts/detector/eval.mjs --coco=/tmp/data/kucab/_annotations.coco.json --name=proposals --tiers=fast --norms=imagenet \
+          node scripts/detector/eval.mjs --coco=/tmp/data/$PROPOSAL_SET/_annotations.coco.json --name=proposals --tiers=$PROPOSAL_TIER --norms=imagenet \
             --limit=$PROPOSALS --proposals=$PROPOSALS --cache=/tmp/models | grep '^IMG\|^PROPOSALS'
       - uses: actions/upload-artifact@v4
-        with: { name: detector-eval, path: /tmp/results.json }
+        with: { name: detector-eval, path: /tmp/results/ }
