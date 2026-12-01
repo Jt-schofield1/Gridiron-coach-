@@ -1,0 +1,5 @@
+{
+  "title": "gridiron-detector-data",
+  "id": "${KAGGLE_USERNAME}/gridiron-detector-data",
+  "licenses": [{ "name": "other" }]
+}

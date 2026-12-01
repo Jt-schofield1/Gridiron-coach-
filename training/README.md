@@ -1,65 +1,126 @@
-# Training a football detector (RF-DETR Nano)
+# Training a football detector (RF-DETR fine-tuning)
 
-The film engine (`src/film/ai/`) ships with the COCO-pretrained RF-DETR Nano as a
-baseline: it detects `person` and `sports ball`. It cannot tell players from
-referees or coaches on the sideline, and it struggles with piles at the line.
-This folder fine-tunes it on football data and exports an ONNX file that drops
-straight into the browser engine. **No model has been trained yet.**
+The film engine (`src/film/ai/`) ships with COCO-pretrained RF-DETR (Apache-2.0). On real
+all-22 style American-football frames it finds about 55% of players at the app threshold with
+about 75% precision (AP50 0.65-0.69, `docs/detector-eval.md`); tiling raises recall but not AP50.
+That is a domain gap, so this folder fine-tunes a small RF-DETR on football data and exports an
+ONNX file that drops straight into the browser engine.
 
-## Licences
+## Pipeline
 
-| Piece | Licence | Notes |
+Everything runs from `.github/workflows/finetune.yml` (Actions > Detector fine-tune > Run workflow).
+The dev sandbox cannot reach Roboflow, Commons, DVIDS or Kaggle, so all network work happens there.
+
+```
+CPU runner (GitHub)                                   Kaggle kernel (free T4, private)
+ held-out hashes  (leakage.py)                         pseudolabel.py  teacher RF-DETR Large
+ sources/roboflow_ccby.py  CC BY sets -> COCO                          full + flip + 3x2 tiles, WBF
+ sources/commons.py        PD-USGov photos + video                     field mask, ByteTrack, size, grey fill
+ sources/dvids.py          PD video (needs key)        assemble.py     merge + held-out check + augment.py mosaics
+ frames.py                 ffmpeg 10 fps, pHash        train_rfdetr.py student Nano/Small, ONNX export
+        |  private Kaggle dataset (data.tar, code, params)         |  out/: .onnx, classmap.json, model-card.json,
+        +------------------------------------------------------->+       ATTRIBUTION.md, licence-manifest.json
+CPU runner: eval.mjs baseline vs fine-tuned on the held-out nfl-amfb test split -> step summary + artifact
+```
+
+| Step | File | What it does |
 | --- | --- | --- |
-| RF-DETR code + Nano weights | Apache-2.0 | OK for us. Do not use Ultralytics/YOLO (AGPL). |
-| Seed data: Roboflow Universe `bronkscottema/football-players-zm06l` | listed as public domain on Universe | Re-check the dataset page before shipping; record it in the model card. |
-| Our own film | the coach's | Labelling the coach's own games is the best data you can get. |
+| Held-out hashes | `leakage.py hash` | pHash of every held-out eval image (nfl-amfb test split, the Commons photos in `scripts/detector/commons-pd.json`). |
+| CC BY sets | `sources/roboflow_ccby.py` | Reads each candidate's licence from the Roboflow API, vets it (`licences.py`), downloads COCO, maps every person class to `player`, drops balls, dedups across sets by pHash, drops anything near a held-out image. Writes `roboflow-manifest.json` and `ATTRIBUTION.md`. `--thumbs N` prints sample frames to the log for a human footage check. |
+| PD media | `sources/commons.py`, `sources/dvids.py` | MediaWiki / DVIDS search; licence verified **per file** from `extmetadata` (PD-USGov template or category, no "courtesy" or network credit). DVIDS only runs when `DVIDS_API_KEY` is set. |
+| Frames | `frames.py` | ffmpeg at 10 fps (tracking), shot cuts by pHash jumps, every 5th frame (2 fps) is a training candidate; dedup + held-out check. |
+| Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: frames under 25% field skipped; boxes with under 30% of their bottom half on the field dropped; ByteTrack (`trackers`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
+| Assemble | `assemble.py`, `augment.py` | Merges the CC BY sets and pseudo-labels, **fails the build** if any image is within 8 bits of a held-out image, then adds zoom-out mosaics: 2-4 images downscaled 0.1-0.5x onto a field-coloured canvas, with flip, brightness and motion blur. |
+| Train + export | `train_rfdetr.py` | Student RF-DETR Nano (384) or Small (512) from COCO weights; RF-DETR's own flip + multi-scale aug on top; `model.export(shape=(S,S), opset_version=17)`; `classmap.json` from the logits. |
+| Eval | `scripts/detector/eval.mjs` | Browser code path; baseline tier vs `--modelFile --classmap` on the held-out set. |
 
-## Run on Google Colab (free T4)
+Run options: `student` (nano/small), `resolution` (384/512), `epochs`, `sources`, `teacher`,
+`max_frames`, `smoke`, `collect`. A Kaggle GPU session is capped at 12 h and an Actions job at 6 h:
+if training outlives the job, re-run with `collect=true` to wait for the kernel and evaluate it.
+`smoke=true` skips Kaggle and runs the same kernel on the CPU runner with a handful of images and
+one epoch of Nano (teacher Nano), to prove the plumbing.
 
-1. New notebook, Runtime > Change runtime type > T4 GPU.
-2. Add a Colab secret `ROBOFLOW_API_KEY` (free Roboflow account) and expose it:
-   ```python
-   from google.colab import userdata; import os
-   os.environ["ROBOFLOW_API_KEY"] = userdata.get("ROBOFLOW_API_KEY")
-   ```
-3. Upload `train_rfdetr.py` (or `!wget` it from the repo) and run:
-   ```
-   !pip install -q "rfdetr[train]" roboflow onnx onnxruntime
-   !python train_rfdetr.py --roboflow-workspace bronkscottema \
-       --roboflow-project football-players-zm06l --roboflow-version 1 --epochs 40
-   ```
-   Check the version number on the dataset page. 40 epochs of Nano at 384 px on a
-   few thousand images is roughly 1 to 2 h on a T4 (estimate, not measured).
-4. Download `output/rfdetr-nano-football/onnx/rfdetr-nano-football.onnx` and `classmap.json`.
+Secrets (Settings > Secrets and variables > Actions): `ROBOFLOW_API_KEY` (free Roboflow key),
+`KAGGLE_USERNAME` + `KAGGLE_KEY` (Kaggle > Settings > API > Create New Token; the account must be
+phone-verified for GPU and internet in kernels), optional `DVIDS_API_KEY`. The first job reports
+each as present/missing and stops a real run with instructions if Kaggle's are missing.
 
-Local alternative: `python train_rfdetr.py --dataset-dir ./my-coco-export`.
+Unit tests (synthetic data, no network): `pip install -r training/requirements.txt && python -m pytest training/tests`;
+CI runs them in `.github/workflows/training-tests.yml` when `training/` changes.
 
-## Use it in the app
+## Data and licences
+
+Owner's rule: **public-domain US-government media plus CC BY 4.0 Roboflow Universe sets, legal film
+only.** A source is refused when its licence is not CC BY 4.0 / CC0 / public domain (NC, ND, SA,
+unknown all refused), or when it is clearly ripped broadcast, league film (NFL/NCAA, All-22, Game
+Pass), video-game capture, soccer broadcast, or someone else's Hudl/YouTube footage. Every decision
+and its reasons go into `licence-manifest.json`, and every CC BY set used is credited in
+`ATTRIBUTION.md`; both ship next to the `.onnx`. Keep them with the weights wherever they are hosted.
+
+Vetted Roboflow sets: the candidate list is in `sources/roboflow_ccby.py` (`CANDIDATES`) and hand
+decisions after looking at sample frames are in `licences.py` (`MANUAL`). The latest run's
+accept/refuse list with image counts is in that run's step summary (`SET ACCEPT/REFUSE` lines) and
+in the model artifact's `licence-manifest.json`. Sets named for the NFL (`elexoft/nfl_player_roles_detection`,
+`darshana/nfl-player-detection-06af8`, ...) are refused as league footage; soccer sets are refused
+as broadcast and off-domain. The old seed `bronkscottema/football-players-zm06l` is no longer
+assumed public domain: it goes through the same API licence check as every other candidate.
+
+| Piece | Licence |
+| --- | --- |
+| RF-DETR code + Nano/Small/Medium/Large weights | Apache-2.0 (never Atto/Femto/Pico/XL/2XL: PML) |
+| `trackers` (ByteTrack) | Apache-2.0 (supervision >= 0.27 moved ByteTrack there; `supervision` itself is MIT) |
+| `ensemble-boxes` (WBF) | MIT |
+| `imagehash` (pHash) | BSD-2-Clause |
+| No Ultralytics / YOLOv5+ / AlbumentationsX | AGPL: never |
+
+## Held-out evaluation rule
+
+The baseline-vs-fine-tuned comparison is only honest if the test images were never seen in
+training. So:
+
+- `fh-technikum-wien-m15r2/american-football-player-detection` (nfl-amfb) is **never trained on**,
+  any split: its test split is the benchmark (`docs/detector-eval.md`), and its frames are NFL
+  All-22 film, which the licence rule excludes anyway.
+- The Commons photos in `scripts/detector/commons-pd.json` are refused by title in `commons.py`.
+- Every candidate training image (CC BY sets, PD frames, PD photos) is compared by 64-bit pHash
+  against every held-out image; within 8 bits (re-encodes, resizes, neighbouring video frames)
+  it is dropped at fetch time, and `assemble.py` repeats the check on the final set and refuses
+  to train if anything slips through.
+- Report results on the held-out split only; the training sets' own valid splits are for
+  checkpoint selection.
+
+## Use the model in the app
 
 ```ts
 createRfDetr({
-  modelUrl: '/models/rfdetr-nano-football.onnx', // or an R2 URL
+  modelUrl: '/models/rfdetr-nano-football-384.onnx', // or an R2 URL
   inputSize: 384,
-  classMap: { 1: 'player', 2: 'referee', 3: 'ball' }, // paste classmap.json
+  classMap: { 1: 'player' }, // paste classmap.json
 })
 ```
 
-Then open `lab/film-lab.html?detector=rfdetr&model=/models/rfdetr-nano-football.onnx` to check it.
+One class: officials are labelled `player` (the pipeline treats `player` and `referee` the same way,
+and the COCO teacher can't tell them apart) and balls are dropped (nothing consumes them).
+Check it in `lab/film-lab.html?detector=rfdetr&model=/models/rfdetr-nano-football-384.onnx`.
+
+## Run by hand (Colab / local GPU)
+
+```
+pip install "rfdetr[train,onnx]==1.12.1" onnxruntime -r training/requirements.txt
+python -m training.assemble --part ./my-coco-export --out ./dataset --mosaics 0.5
+python training/train_rfdetr.py --dataset-dir ./dataset --model nano --resolution 384 --epochs 30
+```
+
+The coach's own film, labelled, is still the best data there is; add it as another `--part`.
 
 ## Size and speed
 
-- fp32 Nano export is ~113 MB (measured). That is a lot for an iPad on stadium Wi-Fi:
-  self-host it, cache it (Cache Storage), and consider fp16 (half the size; WebGPU only).
-- Dynamic int8 quantisation (`onnxruntime.quantization.quantize_dynamic`) gave a 30 MB file,
-  but it ran *slower* than fp32 on the WASM backend in our test (1.24 vs 1.78 frames/s, 4 threads).
-  Prefer fp16 + WebGPU on capable devices.
-- Measured in the build container (no GPU, 4 vCPU, headless Chromium 158, random weights so
-  speed is representative but detections are not): fp32 WASM 0.66 frames/s single-thread,
-  ~1.4 to 1.8 frames/s with 4 threads (needs cross-origin isolation). WebGPU was not
-  available headless and is unmeasured.
+- fp32 Nano export is ~108-113 MB. Self-host it, cache it (Cache Storage), consider fp16 on WebGPU.
+- Dynamic int8 quantisation gave a 30 MB file but ran *slower* than fp32 on WASM in our test.
+- CPU speeds per tier are in `docs/detector-eval.md`; a fine-tuned model at the same size and input
+  runs at the same speed as its baseline tier.
 
 ## Labelling tips
 
-Classes: `player`, `referee`, `ball` (keep it to these three; team comes from jersey colour).
 Label every visible player including partial ones in piles. Mix sideline and end-zone angles,
 day and night, and phone footage from the stands, which is what coaches actually have.

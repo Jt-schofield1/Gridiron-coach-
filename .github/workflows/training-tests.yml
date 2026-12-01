@@ -1,0 +1,21 @@
+# Unit tests for the detector fine-tuning pipeline (training/): field mask, track/size filters, WBF,
+# augmentation geometry, COCO writing, licence filtering, held-out leakage check. Synthetic data only:
+# no network, no GPU, no model weights, so it is cheap and only runs when training code changes.
+name: Training tests
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['training/**', '.github/workflows/training-tests.yml']
+  push:
+    branches: [main, feat/detector-finetune]
+    paths: ['training/**', '.github/workflows/training-tests.yml']
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: training/requirements.txt }
+      - run: pip install -r training/requirements.txt
+      - run: python -m pytest training/tests -q

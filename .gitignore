@@ -29,3 +29,12 @@ firestore-debug.log
 firebase-debug.log
 ui-debug.log
 .claude/worktrees/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+# training data and model outputs are downloaded at run time, never committed
+training/output/
+training/datasets/
+*.onnx
