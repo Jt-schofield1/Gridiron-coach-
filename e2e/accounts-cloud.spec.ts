@@ -130,7 +130,7 @@ test('head coach turns on sync, invites staff and a player; roles and sync work 
   await expect(oc.getByText(/Gun Trips Rt Inside Zone/).first()).toBeVisible({ timeout: 15000 })
   await expect(oc.getByTestId('new-play')).toBeVisible()
   await oc.getByRole('radio', { name: 'Defense' }).click()
-  await oc.getByRole('button', { name: /^Open / }).first().click()
+  await oc.getByTestId('open-play').first().click()
   // details panel on a laptop, a banner over the field on a portrait iPad
   await expect(oc.getByText('Only the defense staff can change this play.').first()).toBeVisible()
   await expect(oc.getByRole('navigation', { name: 'Drawing tools' })).toHaveCount(0)
@@ -156,7 +156,7 @@ test('head coach turns on sync, invites staff and a player; roles and sync work 
   await player.getByRole('link', { name: 'Playbook' }).first().click()
   await expect(player.getByText(/Gun Trips Rt Inside Zone/).first()).toBeVisible({ timeout: 15000 })
   await expect(player.getByTestId('new-play')).toHaveCount(0)
-  await player.getByRole('button', { name: /^Open .*Inside Zone/ }).first().click()
+  await player.getByTestId('open-play').filter({ hasText: 'Inside Zone' }).first().click()
   await expect(player.getByText(/Your coaches draw the plays/).first()).toBeVisible()
   await player.waitForTimeout(500)
   await shot(player, 'player-play', p)

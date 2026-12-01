@@ -206,7 +206,7 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicat
   )
   return (
     <div className="group relative">
-      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring}
+      <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring} data-testid="open-play"
         className={wall ? 'block w-full text-left' : 'flex w-full items-center gap-4 py-3 pr-14 text-left md:gap-6'}>
         {wall ? (
           <>

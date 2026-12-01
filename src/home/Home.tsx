@@ -35,7 +35,10 @@ export default function Home() {
   const loaded = playersQ !== undefined && playsQ !== undefined
   const staff = useLiveQuery(() => db.staff.count(), []) ?? 0
   const hurt = players.filter((p) => p.status !== 'active')
-  const { role } = useRole()
+  const { role, can } = useRole()
+  // Next step only nags people who can act on it: a player can't add the roster or draw plays.
+  const needRoster = players.length === 0 && can('player')
+  const needPlays = plays.length === 0 && ((['O', 'D', 'ST'] as const).some((side) => can('play', side)))
   const mods = MODS.filter((m) => !NEEDS[m.art] || canRead(role, NEEDS[m.art]!))
   const priority = mods.filter((m) => team.goals.includes(m.goal))
   const featured = (priority.length ? priority : mods.slice(0, 2)).slice(0, 2)
@@ -71,7 +74,7 @@ export default function Home() {
         </Link>
       )}
 
-      {loaded && (players.length === 0 || plays.length === 0) && <NextStep players={players.length} plays={plays.length} />}
+      {loaded && (needRoster || needPlays) && <NextStep roster={needRoster} plays={needPlays} />}
 
       <section className="mt-10 grid gap-6 lg:grid-cols-2" aria-label="Your priorities">
         {featured.map((m) => (
@@ -105,8 +108,7 @@ export default function Home() {
 }
 
 /** No dead ends: when the program is missing players or plays, the next step is the first thing on Home. */
-function NextStep({ players, plays }: { players: number; plays: number }) {
-  const roster = players === 0
+function NextStep({ roster, plays }: { roster: boolean; plays: boolean }) {
   return (
     <section aria-labelledby="next-step" className="cut mt-8 flex flex-wrap items-center gap-x-10 gap-y-5 border-t-4 border-primary bg-surface p-6 md:p-8">
       <div className="min-w-0 flex-1 basis-80">
@@ -117,7 +119,7 @@ function NextStep({ players, plays }: { players: number; plays: number }) {
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
         <SlabLink to={roster ? '/roster' : '/playbook'}>{roster ? 'Add your roster' : 'Open the playbook'}</SlabLink>
-        {roster && plays === 0 && (
+        {roster && plays && (
           <Link to="/playbook" className="inline-flex min-h-11 items-center gap-2 font-semibold text-primary-text underline-offset-4 hover:underline">
             <LayoutGrid size={18} />Or draw a play first
           </Link>

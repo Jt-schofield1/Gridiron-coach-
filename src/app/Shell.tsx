@@ -32,13 +32,14 @@ function SyncStatusLine() {
   if (!link) {
     return configured
       // a full page load on purpose: see goDoc in src/accounts/ui.tsx
-      ? <a href="/signin?next=/staff" className="-ml-1 flex min-h-11 items-center gap-2 px-1 text-sm font-semibold text-primary-text hover:underline" data-testid="sync-entry"><Cloud size={16} />Sign in to sync</a>
+      ? <a href="/signin?next=/staff" aria-label="Sign in to sync" title="Sign in to sync" className="-ml-1 flex min-h-11 min-w-11 items-center justify-center gap-2 px-1 text-sm font-semibold text-primary-text hover:underline lg:justify-start" data-testid="sync-entry"><Cloud size={18} /><span className="hidden lg:inline">Sign in to sync</span></a>
       : null
   }
   return (
-    <Link to="/staff" className="-ml-1 flex min-h-11 items-center gap-2 px-1 text-sm text-muted hover:text-ink" data-testid="sync-status" aria-live="polite">
-      <Icon size={16} className={status === 'syncing' ? 'motion-safe:animate-spin' : status === 'synced' ? 'text-primary-text' : ''} />
-      {statusLabel(status)}
+    <Link to="/staff" title={statusLabel(status)} className="-ml-1 flex min-h-11 min-w-11 items-center justify-center gap-2 px-1 text-sm text-muted hover:text-ink lg:justify-start" data-testid="sync-status" aria-live="polite">
+      <Icon size={18} className={status === 'syncing' ? 'motion-safe:animate-spin' : status === 'synced' ? 'text-primary-text' : ''} />
+      {/* the 76px iPad rail shows the icon; the label stays in the accessibility tree there */}
+      <span className="sr-only lg:not-sr-only">{statusLabel(status)}</span>
     </Link>
   )
 }
@@ -97,8 +98,8 @@ export default function Shell() {
           {nav.map((n) => <SideLink key={n.to} item={n} on={active(n.to)} />)}
         </div>
         <div className="mt-auto grid gap-3">
-          <div className="hidden lg:block">
-            <div className="text-sm text-muted">{role === 'player' ? team.coachName : `Coach ${team.coachName.split(' ').slice(-1)[0]}`}{linked && role !== 'head' ? `, ${ROLE_LABEL[role].toLowerCase()}` : ''}</div>
+          <div>
+            <div className="hidden text-sm text-muted lg:block">{role === 'player' ? team.coachName : `Coach ${team.coachName.split(' ').slice(-1)[0]}`}{linked && role !== 'head' ? `, ${ROLE_LABEL[role].toLowerCase()}` : ''}</div>
             <SyncStatusLine />
           </div>
           <SideLink item={SETTINGS} on={active(SETTINGS.to)} />
