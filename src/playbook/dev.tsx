@@ -1,5 +1,5 @@
 /**
- * Standalone dev harness for the playbook (served at /playbook.html).
+ * Standalone dev harness for the playbook (served at /lab/playbook.html).
  * Not part of the app shell; the lead wires PlaybookPage into the router.
  *   ?colors=%237a0019,%23ffc72c&mode=dark   team theme
  *   ?reset=1                                  wipe + reseed demo plays
@@ -10,6 +10,7 @@ import '@fontsource/graduate'
 import '../index.css'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { createBrowserRouter, RouterProvider } from 'react-router'
 import { db, uid } from '../data/db'
 import { applyTheme, buildTeamTheme } from '../theme/teamTheme'
 import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, starterPlays } from './formations'
@@ -126,12 +127,15 @@ function PdfPreview({ kind }: { kind: string }) {
   )
 }
 
+// PlaybookPage keeps the open play in the URL, so it needs a router even here.
+const router = createBrowserRouter([{ path: '*', element: <PlaybookPage /> }])
+
 function Harness() {
   const [ready, setReady] = useState(false)
   useEffect(() => { void seed().then(() => setReady(true)) }, [])
   const pdf = q.get('pdf')
   if (pdf) return <PdfPreview kind={pdf} />
-  return ready ? <PlaybookPage /> : null
+  return ready ? <RouterProvider router={router} /> : null
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><Harness /></StrictMode>)

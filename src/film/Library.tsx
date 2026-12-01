@@ -70,7 +70,8 @@ export default function Library({ go }: { go: Go }) {
             {opponents.length > 0 && (
               <Button variant="line" onClick={() => go({ view: 'tendencies', opp: opponents[0] })} data-testid="open-tendencies"><BarChart3 className="size-5" />Tendencies</Button>
             )}
-            <Slab onClick={add} data-testid="add-film"><Plus className="size-5" />Add film</Slab>
+            {/* The empty library has its own Add film; one primary action per screen. */}
+            {!!films?.length && <Slab onClick={add} data-testid="add-film"><Plus className="size-5" />Add film</Slab>}
           </div>
         </div>
 
@@ -162,7 +163,7 @@ function EmptyLibrary({ onAdd }: { onAdd: () => void }) {
       <h2 className="mt-4 font-display text-5xl">Add your first film</h2>
       <p className="mt-2 max-w-lg text-muted">Pick a game, practice or scouting video. It gets cut into plays and the AI suggests formation, hash and run or pass for you to confirm. The video never leaves this device.</p>
       <div className="mt-6 flex flex-wrap items-center gap-4">
-        <Slab onClick={onAdd}><Plus className="size-5" />Add film</Slab>
+        <Slab onClick={onAdd} data-testid="add-film"><Plus className="size-5" />Add film</Slab>
         <span className="hidden text-muted pointer-fine:inline">or drag a video file here</span>
       </div>
     </div>
