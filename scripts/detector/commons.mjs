@@ -54,6 +54,7 @@ for (const [i, item] of list.images.entries()) {
   const id = i + 1
   coco.images.push({ id, file_name: file, width: info.thumbwidth, height: info.thumbheight, title: item.title, licence: lic, artist: info.extmetadata?.Artist?.value?.replace(/<[^>]+>/g, '') })
   for (const b of item.boxes ?? []) coco.annotations.push({ id: annId++, image_id: id, category_id: 1, bbox: b, area: b[2] * b[3], iscrowd: 0 })
+  for (const b of item.ignore ?? []) coco.annotations.push({ id: annId++, image_id: id, category_id: 1, bbox: b, area: b[2] * b[3], iscrowd: 1 })
   console.error(`ok ${file} ${info.thumbwidth}x${info.thumbheight} ${lic}: ${item.title}`)
 }
 writeFileSync(join(outDir, '_annotations.coco.json'), JSON.stringify(coco))

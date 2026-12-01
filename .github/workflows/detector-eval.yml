@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tiers: { description: 'tiers to run', default: 'fast,balanced,accurate' }
-      norms: { description: 'input normalisations to compare (imagenet,none)', default: 'imagenet,none' }
+      norms: { description: 'input normalisations to compare (imagenet,none)', default: 'imagenet' }
       limit: { description: 'max images per set (0 = all)', default: '0' }
       sets: { description: 'datasets: commons (American football, public domain), soccer (CC BY 4.0 proxy)', default: 'commons,soccer' }
       proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
@@ -22,12 +22,14 @@ jobs:
     timeout-minutes: 60
     env:
       TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
-      NORMS: ${{ inputs.norms || 'imagenet,none' }}
+      NORMS: ${{ inputs.norms || 'imagenet' }}
       LIMIT: ${{ inputs.limit || '0' }}
       SETS: ${{ inputs.sets || 'commons,soccer' }}
       PROPOSALS: ${{ inputs.proposals || '0' }}
       PROPOSAL_SET: ${{ inputs.proposal_set || 'commons' }}
       PROPOSAL_TIER: ${{ inputs.proposal_tier || 'accurate' }}
+      # Free Roboflow key (Settings > Secrets > Actions). Without it the two NFL sets are skipped.
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,6 +57,12 @@ jobs:
           mkdir -p /tmp/data/soccer && cd /tmp/data/soccer
           curl -sfL -o test.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip
           unzip -q test.zip && rm test.zip && ls | wc -l
+      # American football, CC BY 4.0, on Roboflow Universe: needs ROBOFLOW_API_KEY.
+      - name: Fetch NFL sets (CC BY 4.0, Roboflow)
+        if: env.ROBOFLOW_API_KEY != ''
+        run: |
+          node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles > /tmp/data/nfl-roles.path
+          node scripts/detector/roboflow.mjs --project=darshana/nfl-player-detection-06af8 --out=/tmp/data/nfl-players > /tmp/data/nfl-players.path
       - name: Eval
         run: |
           mkdir -p /tmp/results
@@ -62,6 +70,12 @@ jobs:
             node scripts/detector/eval.mjs --coco=/tmp/data/commons/_annotations.coco.json --name=american-football-pd \
               --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
           fi
+          for s in nfl-roles nfl-players; do
+            if [ -f /tmp/data/$s.path ]; then
+              node scripts/detector/eval.mjs --coco=$(cat /tmp/data/$s.path) --name=$s-cc-by \
+                --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
+            fi
+          done
           if [ -d /tmp/data/soccer ]; then
             node scripts/detector/eval.mjs --coco=/tmp/data/soccer/_annotations.coco.json --name=soccer-broadcast-cc-by \
               --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json

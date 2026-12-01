@@ -51,8 +51,14 @@ const coco = JSON.parse(readFileSync(cocoPath, 'utf8'))
 const imgDir = dirname(cocoPath)
 const ignoreCat = new Set(coco.categories.filter((c) => /^(football|ball|sports ball)$/i.test(c.name) || c.supercategory === 'none').map((c) => c.id))
 const gtByImage = new Map()
+/** iscrowd boxes = "don't care" regions (e.g. spectators in the stands): detections inside them are not counted */
+const ignoreByImage = new Map()
 for (const a of coco.annotations) {
-  if (ignoreCat.has(a.category_id) || a.iscrowd) continue
+  if (ignoreCat.has(a.category_id)) continue
+  if (a.iscrowd) {
+    ignoreByImage.set(a.image_id, [...(ignoreByImage.get(a.image_id) ?? []), a.bbox])
+    continue
+  }
   const arr = gtByImage.get(a.image_id) ?? []
   arr.push(a.bbox) // x, y, w, h in original pixels
   gtByImage.set(a.image_id, arr)
@@ -66,7 +72,8 @@ async function loadImage(im) {
   const height = Math.round(im.height * scale)
   const { data } = await sharp(join(imgDir, im.file_name)).rotate().resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   const gt = (gtByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
-  return { px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt }
+  const ignore = (ignoreByImage.get(im.id) ?? []).map(([x, y, w, h]) => ({ x: x * scale, y: y * scale, w: w * scale, h: h * scale }))
+  return { ignore, px: { data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength), width, height }, gt }
 }
 
 // ---------- models
@@ -78,9 +85,18 @@ async function modelFile(tier) {
   if (existsSync(file) && statSync(file).size === tier.bytes) return file
   mkdirSync(cacheDir, { recursive: true })
   const t0 = Date.now()
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`)
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(file))
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`)
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(file))
+      break
+    } catch (e) {
+      if (attempt >= 4) throw e
+      console.error(`download attempt ${attempt} failed (${e.cause?.message ?? e.message}); retrying`)
+      await new Promise((r) => setTimeout(r, 3000 * attempt))
+    }
+  }
   const size = statSync(file).size
   console.error(`downloaded ${url} ${(size / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
   if (size !== tier.bytes) throw new Error(`size mismatch for ${url}: got ${size}, catalogue says ${tier.bytes}`)
@@ -95,8 +111,18 @@ const iou = (a, b) => {
   return i / (a.w * a.h + b.w * b.h - i || 1)
 }
 
-/** Greedy score-ordered matching at IoU >= 0.5. Returns per-prediction TP flags (sorted by score). */
-function match(preds, gt) {
+/** share of box a that lies inside box b */
+const ioa = (a, b) => {
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+  return (ix * iy) / (a.w * a.h || 1)
+}
+
+/**
+ * Greedy score-ordered matching at IoU >= 0.5. Returns per-prediction TP flags (sorted by score).
+ * Unmatched predictions at least half inside an ignore region are dropped (neither TP nor FP).
+ */
+function match(preds, gt, ignore = []) {
   const used = new Array(gt.length).fill(false)
   return [...preds].sort((a, b) => b.score - a.score).map((p) => {
     let best = -1
@@ -107,8 +133,8 @@ function match(preds, gt) {
       if (v >= bestIou) { bestIou = v; best = i }
     })
     if (best >= 0) used[best] = true
-    return { score: p.score, tp: best >= 0 }
-  })
+    return { score: p.score, tp: best >= 0, ignored: best < 0 && ignore.some((r) => ioa(p, r) >= 0.5) }
+  }).filter((m) => !m.ignored)
 }
 
 function summarise(perImage, nGt) {
@@ -171,7 +197,7 @@ for (const tierId of tiers) {
     const preMs = []
     let shown = 0
     for (let k = 0; k < loaded.length; k++) {
-      const { im, px, gt } = loaded[k]
+      const { im, px, gt, ignore } = loaded[k]
       const a = performance.now()
       toTensor(px, S, mean3, std3, buf)
       const b = performance.now()
@@ -183,7 +209,7 @@ for (const tierId of tiers) {
       const C = lg.dims[2]
       const map = C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP
       const preds = decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player')
-      perImage.push(match(preds, gt))
+      perImage.push(match(preds, gt, ignore))
       if (shown < proposals) {
         shown++
         const shownBoxes = preds.filter((p) => p.score >= 0.2).sort((p, q) => q.score - p.score)

@@ -1,109 +1,147 @@
 {
- "_note": "Public-domain (US government work) American football photos on Wikimedia Commons. boxes = every visible person, [x, y, w, h] in the 1280 px wide thumbnail; hand-checked.",
+ "_note": "Public-domain (US government work) American football game photos on Wikimedia Commons, fetched at 1280 px wide by commons.mjs (never committed). boxes = every person on the field of play (players and officials), [x, y, w, h] in the 1280 px thumbnail. ignore = sideline and stands regions: detections mostly inside them are not counted. Boxes were seeded from RF-DETR Medium proposals at score >= 0.2 and accepted or rejected by hand, which favours the Accurate tier; only clean action shots are included because pile-ups at the line could not be boxed reliably by eye.",
  "images": [
   {
-   "title": "2018 Army-Navy football game line of scrimmage (46211618112).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2018 Army Navy Game (4958565).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2020 Army-Navy Game (010).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2020 Army-Navy Game (014).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2020 Army-Navy Game (021).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2022 Army-Navy Game (Flickr 52557821413).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2023 Army-Navy Game (Flickr 53393532459).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2023 Army-Navy Game (Flickr 53393651820).jpg",
-   "boxes": []
-  },
-  {
    "title": "2023 Army-Navy Game (Flickr 53393656775).jpg",
-   "boxes": []
-  },
-  {
-   "title": "2023 Army-Navy Game (Flickr 53393652640).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs Air Force NCAA Football Game (8139325).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs Air Force NCAA Football Game (8139326).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs Air Force NCAA Football Game (8139328).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs Air Force NCAA Football Game (8139330).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs Air Force NCAA Football Game (8139363).jpg",
-   "boxes": []
-  },
-  {
-   "title": "Army vs. Navy football game 131214-A-GQ805-008.jpg",
-   "boxes": []
-  },
-  {
-   "title": "Mission Viejo vs. Long Beach Poly High School Football at Veterans Memorial Stadium in Long Beach, CA.jpg",
-   "boxes": []
-  },
-  {
-   "title": "Quantico High School Football Championship Game 161118-M-GK190-001.jpg",
-   "boxes": []
+   "boxes": [
+    [
+     307,
+     374,
+     296,
+     418
+    ],
+    [
+     677,
+     340,
+     339,
+     436
+    ],
+    [
+     985,
+     377,
+     269,
+     392
+    ],
+    [
+     506,
+     542,
+     201,
+     186
+    ],
+    [
+     563,
+     422,
+     151,
+     170
+    ],
+    [
+     1205,
+     459,
+     75,
+     289
+    ],
+    [
+     960,
+     377,
+     108,
+     373
+    ]
+   ],
+   "ignore": [
+    [
+     0,
+     0,
+     1280,
+     360
+    ],
+    [
+     0,
+     537,
+     650,
+     138
+    ],
+    [
+     731,
+     537,
+     63,
+     138
+    ]
+   ]
   },
   {
    "title": "Quantico High School Football Championship Game 161118-M-GK190-004.jpg",
-   "boxes": []
+   "boxes": [
+    [
+     313,
+     301,
+     747,
+     483
+    ],
+    [
+     998,
+     10,
+     281,
+     581
+    ],
+    [
+     0,
+     599,
+     153,
+     178
+    ],
+    [
+     291,
+     117,
+     333,
+     637
+    ]
+   ]
   },
   {
    "title": "Quantico High School Football Championship Game 161118-M-GK190-012.jpg",
-   "boxes": []
+   "boxes": [
+    [
+     320,
+     62,
+     439,
+     747
+    ],
+    [
+     760,
+     495,
+     519,
+     274
+    ],
+    [
+     136,
+     103,
+     399,
+     736
+    ],
+    [
+     583,
+     70,
+     349,
+     623
+    ]
+   ]
   },
   {
    "title": "Quantico High School Football Championship Game 161118-M-GK190-063.jpg",
-   "boxes": []
-  },
-  {
-   "title": "Quantico High School Football Championship Game 161118-M-GK190-066.jpg",
-   "boxes": []
-  },
-  {
-   "title": "US Navy 101002-N-0696M-295 U.S Naval Academy Midshipmen Quarterback Ricky Dobbs runs the football during a game against the U.S. Air Force Academy.jpg",
-   "boxes": []
-  },
-  {
-   "title": "The-121st-army-vs-navy-football-game-at-michie-stadium-in-west-point-ny-dec-20-2020-us-army-photo-by-cdt-hannah-lamb 50715969433 o.jpg",
-   "boxes": []
-  },
-  {
-   "title": "The-121st-army-vs-navy-football-game-at-michie-stadium-in-west-point-ny-dec-20-2020-us-army-photo-by-cdt-hannah-lamb 50715969798 o.jpg",
-   "boxes": []
-  },
-  {
-   "title": "The-121st-army-vs-navy-football-game-at-michie-stadium-in-west-point-ny-dec-20-2020-us-army-photo-by-cdt-hannah-lamb 50715969873 o.jpg",
-   "boxes": []
+   "boxes": [
+    [
+     463,
+     67,
+     410,
+     747
+    ],
+    [
+     109,
+     31,
+     371,
+     782
+    ]
+   ]
   }
  ]
 }
