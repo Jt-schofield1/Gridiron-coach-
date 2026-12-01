@@ -227,7 +227,7 @@ function Overlay({ children }: { children: ReactNode }) {
 
 // ------------------------------------------------------------------ page
 
-export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
+export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'coach', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
   const scheme = useApp((s) => s.team?.defense)
   const isOffense = play.side === 'O'
   // "Run it against": offensive plays default to the team's base defense from onboarding

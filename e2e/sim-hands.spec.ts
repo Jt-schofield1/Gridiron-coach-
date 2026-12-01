@@ -83,8 +83,8 @@ test('under-center snap, handoff mesh and blocks are hands-on', async ({ page },
   expect(d(m.pts[1], m.pts[2])).toBeLessThan(0.5)
   await shot('4-block')
 
-  // whole play from the broadcast camera, everyone on
-  await page.evaluate(() => { (window as never as { __sim3d: { current: { setPreset(p: string): void } } }).__sim3d.current.setPreset('broadcast') })
+  // whole play from the default (close) camera, everyone on
+  await page.evaluate(() => { (window as never as { __sim3d: { current: { setPreset(p: string): void } } }).__sim3d.current.setPreset('coach') })
   await at(page, t1 + 0.1, undefined, undefined)
-  await shot('5-broadcast')
+  await shot('5-default-camera')
 })

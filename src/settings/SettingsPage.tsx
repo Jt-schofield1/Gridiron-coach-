@@ -96,6 +96,8 @@ export default function SettingsPage() {
           {/* A "Sync" section (cloud sign-in and backup) goes here. */}
 
           <StartOver school={team.school} />
+
+          <Credits />
         </div>
 
         <aside aria-label="Preview" className="hidden md:block">
@@ -138,6 +140,22 @@ function SavedNote({ at }: { at: number }) {
         )}
       </AnimatePresence>
     </p>
+  )
+}
+
+/** Licensed work the app ships with (attribution the licences ask for). Details: src/sim3d/ASSETS.md. */
+function Credits() {
+  const link = 'font-semibold text-primary-text underline underline-offset-2'
+  return (
+    <section className="pt-4 pb-6" aria-label="Credits">
+      <HashRule className="mb-6" />
+      <h2 className="font-display text-4xl">Credits</h2>
+      <ul className="mt-3 max-w-2xl space-y-2 text-muted">
+        <li>3D players: Universal Animation Library by Quaternius (CC0).</li>
+        <li>Motion capture: <a className={link} href="http://mocap.cs.cmu.edu" target="_blank" rel="noreferrer">CMU Graphics Lab Motion Capture Database</a>, created with funding from NSF EIA-0196217.</li>
+        <li>Backpedal motion: <a className={link} href="https://www.ianxmason.com/100style/" target="_blank" rel="noreferrer">The 100STYLE Dataset – Ian Mason</a>, licensed <a className={link} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, retargeted onto our players.</li>
+      </ul>
+    </section>
   )
 }
 
