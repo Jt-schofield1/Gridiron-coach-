@@ -47,9 +47,12 @@ jobs:
       - run: npm ci && npm i --no-save sharp
       - name: Model revisions (the commit each tier's `revision` should pin)
         run: |
+          # informational only (the eval downloads the pinned revisions itself), so a rate-limited
+          # or error answer from the Hub is printed, not fatal: three tier jobs ask at once.
           for r in rfdetr_nano-ONNX rfdetr_small-ONNX rfdetr_medium-ONNX; do
-            curl -s "https://huggingface.co/api/models/onnx-community/$r/revision/main?blobs=true" \
-              | jq -c '{id, sha, license: .cardData.license, model: [.siblings[] | select(.rfilename == "onnx/model.onnx") | .size][0]}'
+            curl -s --retry 4 --retry-delay 5 --retry-all-errors "https://huggingface.co/api/models/onnx-community/$r/revision/main?blobs=true" \
+              | jq -c '{id, sha, license: .cardData.license, model: [(.siblings // [])[] | select(.rfilename == "onnx/model.onnx") | .size][0], error}' \
+              || echo "$r: Hub metadata unavailable"
           done
       - uses: actions/cache@v4
         with: { path: /tmp/models, key: "rfdetr-${{ hashFiles('src/film/ai/models.ts') }}" }
