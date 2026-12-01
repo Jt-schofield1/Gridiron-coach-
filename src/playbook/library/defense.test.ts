@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { OFFENSE_FORMATIONS } from '../formations'
 import { analyzeFormation, olAt, recN, techX } from './analyze'
-import { COVERAGES, FRONTS, PRESSURES, allCalls, buildDefense, callRules } from './defense'
+import { COVERAGES, FRONTS, PRESSURES, SCHEME_DEFAULT_CALL, allCalls, buildDefense, callRules } from './defense'
+import { SCHEMES } from '../formations'
 
 const looks = Object.entries(OFFENSE_FORMATIONS).map(([name, mk]) => ({ name, players: mk() }))
 
 describe('defensive library', () => {
+  it('every onboarding defensive scheme has a base call the sim can run', () => {
+    for (const s of SCHEMES.defense) {
+      const call = SCHEME_DEFAULT_CALL[s.id]
+      expect(call, s.id).toBeDefined()
+      expect(FRONTS.some((f) => f.id === call.front)).toBe(true)
+      expect(COVERAGES.some((c) => c.id === call.coverage)).toBe(true)
+      expect(buildDefense(call).players.length).toBe(11)
+    }
+  })
+
   it('every front x coverage x pressure builds 11 legal, onside defenders against every formation', () => {
     for (const call of allCalls()) {
       for (const look of looks) {

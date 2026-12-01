@@ -11,11 +11,14 @@ import { useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import type { Play, Vec } from '../playbook/model'
+import { useApp } from '../app/store'
+import { buildDefense } from '../playbook/library'
+import type { DefenseCall, Play, Vec } from '../playbook/model'
 import { Button, Chip, Jersey, Panel, Segmented, Slab } from '../ui/kit'
 import { describeAssignment, quizScore, quizTarget } from './assign'
 import { Athletes } from './athletes'
 import { Ball } from './ball'
+import { baseCall, DefensePicker } from './DefensePicker'
 import { CAMERA_PRESETS, CameraRig, type CameraPreset, type CustomCam } from './camera'
 import { SceneCtx, type Playback, type RigOut, type RootOverride, type SceneShared } from './context'
 import { hex, readTeamColors, type TeamColors } from './kit'
@@ -49,6 +52,8 @@ export interface Sim3DPageProps {
   /** test / embedding hook */
   apiRef?: React.RefObject<Sim3DApi | null>
   showFps?: boolean
+  /** defense to run an offensive play against: a library call, or null for `opposing`. Default: the team's base defense. */
+  initialDefense?: DefenseCall | null
 }
 
 const SPEEDS = ['0.25', '0.5', '1', '1.5', '2'] as const
@@ -222,8 +227,17 @@ function Overlay({ children }: { children: ReactNode }) {
 
 // ------------------------------------------------------------------ page
 
-export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps }: Sim3DPageProps) {
-  const sim = useMemo(() => simulate(play, opposing), [play, opposing])
+export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
+  const scheme = useApp((s) => s.team?.defense)
+  const isOffense = play.side === 'O'
+  // "Run it against": offensive plays default to the team's base defense from onboarding
+  const [vsCall, setVsCall] = useState<DefenseCall | null>(() => (initialDefense !== undefined ? initialDefense : isOffense ? baseCall(scheme) : null))
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const against = useMemo<Play | null | undefined>(() => {
+    if (!isOffense || !vsCall) return opposing
+    return { ...buildDefense(vsCall, play), id: 'library-defense', createdAt: 0, updatedAt: 0 }
+  }, [isOffense, vsCall, opposing, play])
+  const sim = useMemo(() => simulate(play, against), [play, against])
   const homeTeam: 'O' | 'D' = play.side === 'D' ? 'D' : 'O'
   const reducedMotion = !!useReducedMotion()
   const [colors, setColors] = useState<TeamColors>(() => readTeamColors())
@@ -247,7 +261,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const overrides = useMemo(() => new Map<number, RootOverride>(), [])
   const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion }), [sim, pb, rig, overrides, reducedMotion])
 
-  useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart) }, [sim, pb])
+  useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart); setSelected(-1); setQuiz(null) }, [sim, pb])
   useEffect(() => { pb.playing = playing }, [playing, pb])
   useEffect(() => { pb.speed = Number(speed) }, [speed, pb])
 
@@ -379,6 +393,11 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
               <Button variant="soft" className="pointer-events-auto" onClick={onClose} aria-label="Close simulation">Close</Button>
             )}
             <ScoreBug play={homeTeam === 'O' ? sim.offense : sim.defense} opp={opp} t={uiT} result={done ? resultText : null} />
+            {isOffense && (
+              <Button variant={pickerOpen ? 'line' : 'soft'} className="pointer-events-auto" aria-expanded={pickerOpen} onClick={() => setPickerOpen((v) => !v)}>
+                Run it against
+              </Button>
+            )}
           </div>
           <div className="pointer-events-auto bg-surface/95 px-2 pt-1 shadow-lg">
             <Segmented label="Camera" value={preset === 'custom' ? 'free' : preset} onChange={setPreset} options={CAMERA_PRESETS.map((c) => ({ id: c.id, label: c.label }))} />
@@ -387,7 +406,10 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
 
         {/* middle-left: selected player / quiz */}
         <div className="flex flex-1 items-center py-3">
-          {quiz && quiz.phase !== 'armed' ? (
+          {pickerOpen && isOffense ? (
+            <DefensePicker call={vsCall} onChange={setVsCall} baseScheme={scheme}
+              savedName={opposing?.side === 'D' ? opposing.name : undefined} onSaved={() => setVsCall(null)} />
+          ) : quiz && quiz.phase !== 'armed' ? (
             <Panel cut className="pointer-events-auto w-80 max-w-full p-4 shadow-xl">
               <div className="flex items-center gap-3">
                 <Jersey n={sim.players[quiz.player].number} />
