@@ -9,6 +9,7 @@ test('a play saved during onboarding runs in the 3D sim from the app nav', async
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
   await page.getByPlaceholder('Eagles').fill('Hawks')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   for (let i = 0; i < 4; i++) await page.getByTestId('next').click()
   await page.getByTestId('next').click()
   await page.getByTestId('enter').click({ timeout: 15000 })

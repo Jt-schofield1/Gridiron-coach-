@@ -1,10 +1,12 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Reorder, motion, useDragControls } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { defaultLevel, rememberLevel } from '../data/level'
+import { LEVELS } from '../data/labels'
 import { useNavigate } from 'react-router'
 import { AlertTriangle, GripVertical, RefreshCw, Users } from 'lucide-react'
 import { db } from '../data/db'
-import { topLevel, type DepthChart, type Player, type Side } from '../data/types'
+import { type DepthChart, type Player, type Side } from '../data/types'
 import { useApp } from '../app/store'
 import { Button, Jersey, Segmented, Slab, spring } from '../ui/kit'
 import { autoDepth } from './autoDepth'
@@ -30,7 +32,8 @@ export function conflicts(charts: DepthChart[], players: Map<string, Player>) {
 export default function DepthPage() {
   const team = useApp((s) => s.team)!
   const nav = useNavigate()
-  const [level, setLevel] = useState(topLevel(team.levels))
+  const [level, setLevelState] = useState(() => defaultLevel(team.levels))
+  const setLevel = (l: typeof level) => { setLevelState(l); rememberLevel(l) }
   const [side, setSide] = useState<Side>('O')
   const charts = useLiveQuery(() => db.depth.toArray(), [])
   const players = useLiveQuery(() => db.players.toArray(), [])
@@ -85,7 +88,7 @@ export default function DepthPage() {
       </div>
       <div className="mt-6 flex flex-wrap items-center gap-6">
         <Segmented label="Side of the ball" value={side} onChange={setSide} options={SIDES} />
-        {team.levels.length > 1 && <Segmented label="Level" value={level} onChange={setLevel} options={team.levels.map((l) => ({ id: l, label: <span className="capitalize">{l}</span> }))} />}
+        {team.levels.length > 1 && <Segmented label="Level" value={level} onChange={setLevel} options={LEVELS.filter((l) => team.levels.includes(l.id)).map((l) => ({ id: l.id, label: l.label }))} />}
       </div>
       {warn.some((w) => w.kind === 'hurt') && (
         <motion.ul initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-5 grid gap-1 border-l-8 border-ink bg-secondary p-4 text-on-secondary">

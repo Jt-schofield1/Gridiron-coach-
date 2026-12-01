@@ -3,7 +3,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useRef, useState } from 'react'
 import { FileUp, Plus, Search, Upload, Users } from 'lucide-react'
 import { db, uid } from '../data/db'
-import { topLevel, type Level, type Player } from '../data/types'
+import type { Level, Player } from '../data/types'
+import { defaultLevel } from '../data/level'
 import { useApp } from '../app/store'
 import { Button, Chip, Field, Group, inputCls, Jersey, Slab, Segmented, spring } from '../ui/kit'
 import { useRole } from '../sync/useRole'
@@ -36,7 +37,7 @@ export default function RosterPage() {
     .filter((p) => `${p.first} ${p.last} ${p.number ?? ''} ${p.positions.join(' ')}`.toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => (a.number ?? 999) - (b.number ?? 999)), [all, q, level, pos, status])
   const filtered = q || level !== 'all' || pos || status !== 'all'
-  const add = () => setEdit({ id: '', first: '', last: '', positions: [], level: topLevel(team.levels), status: 'active' })
+  const add = () => setEdit({ id: '', first: '', last: '', positions: [], level: defaultLevel(team.levels), status: 'active' })
   const count = (s: Player['status']) => all.filter((p) => p.status === s).length
 
   if (!players) return null
