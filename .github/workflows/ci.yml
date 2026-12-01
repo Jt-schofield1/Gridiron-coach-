@@ -14,7 +14,14 @@ jobs:
       - run: npm ci
       - run: npx tsc -b
       - run: npx vitest run
-      - run: npx playwright install --with-deps chromium
+      # apt mirrors time out now and then; retry the browser + system-deps install, never the tests
+      - name: Install Playwright Chromium
+        run: |
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "install attempt $i failed; retrying"; sleep $((i * 20)); sudo apt-get update -q || true
+          done
+          exit 1
       - run: npx playwright test --trace off
         env: { CI: '1' }
       # page snapshot + screenshot of whatever failed, so a CI-only failure can be read, not guessed
@@ -36,7 +43,14 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      # apt mirrors time out now and then; retry the browser + system-deps install, never the tests
+      - name: Install Playwright Chromium
+        run: |
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "install attempt $i failed; retrying"; sleep $((i * 20)); sudo apt-get update -q || true
+          done
+          exit 1
       - run: npx playwright test e2e/film.spec.ts --project laptop -g "real AI model" --trace off
         env: { CI: '1', REAL_MODEL: '1', REAL_MODEL_TIER: '${{ matrix.tier }}' }
       - uses: actions/upload-artifact@v4
@@ -55,6 +69,13 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - run: npm ci
       - run: npm run test:rules
-      - run: npx playwright install --with-deps chromium
+      # apt mirrors time out now and then; retry the browser + system-deps install, never the tests
+      - name: Install Playwright Chromium
+        run: |
+          for i in 1 2 3; do
+            npx playwright install --with-deps chromium && exit 0
+            echo "install attempt $i failed; retrying"; sleep $((i * 20)); sudo apt-get update -q || true
+          done
+          exit 1
       - run: npm run test:e2e:cloud
         env: { CI: '1' }
