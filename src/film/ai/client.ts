@@ -15,6 +15,8 @@ export interface AnalyzeCall {
   options?: AnalyzeOptions
   onProgress?: (m: Extract<WorkerMessage, { type: 'progress' }>) => void
   onStatus?: (s: string) => void
+  /** model download progress in bytes (instant when the model is already cached) */
+  onDownload?: (loaded: number, total: number) => void
   /** force the <video> + main-thread path (testing / unsupported codecs) */
   forceVideoElement?: boolean
 }
@@ -38,6 +40,7 @@ export class FilmAI {
         if (m.id !== id) return
         if (m.type === 'progress') call.onProgress?.(m)
         else if (m.type === 'status') call.onStatus?.(m.message)
+        else if (m.type === 'download') call.onDownload?.(m.loaded, m.total)
         else {
           w.removeEventListener('message', onMsg)
           if (m.type === 'result') resolve(m.result)
@@ -54,7 +57,7 @@ export class FilmAI {
     call.onStatus?.('decoding with <video> + requestVideoFrameCallback on the main thread')
     let det
     try {
-      det = call.detector.kind === 'rfdetr' ? await createRfDetr(call.detector.config, call.onStatus) : createBlobDetector()
+      det = call.detector.kind === 'rfdetr' ? await createRfDetr(call.detector.config, call.onStatus, call.onDownload) : createBlobDetector()
     } catch (e) {
       call.onStatus?.(`RF-DETR unavailable (${String(e)}); using blob detector`)
       det = createBlobDetector()

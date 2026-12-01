@@ -31,7 +31,9 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // App shell + code offline. Never precache video or AI models (too big); models use runtime cache.
+        // App shell + code offline. Never precache video or AI models (too big). Detector models are
+        // stored by the app itself in Cache Storage (src/film/ai/modelStore.ts) with download progress,
+        // size checks and a remove button, so the service worker leaves them alone (no second copy).
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,glb}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
@@ -39,10 +41,7 @@ export default defineConfig({
         // cross-origin isolated (vercel.json); the cached shell carries the isolation headers.
         navigateFallbackDenylist: [/^\/signin/, /^\/join\//],
         runtimeCaching: [
-          { urlPattern: ({ url }) => url.hostname.endsWith('huggingface.co') || url.hostname.endsWith('hf.co'),
-            handler: 'CacheFirst', options: { cacheName: 'ai-models', expiration: { maxEntries: 20 } } },
-          // The ONNX Runtime WebAssembly (~29 MB) is over the precache limit: cache it the first time the
-          // film AI runs so later runs work offline. Names are content-hashed, so a few entries is plenty.
+          // Models live in Cache Storage via src/film/ai/modelStore.ts, so the service worker keeps no copy.
           { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.wasm'),
             handler: 'CacheFirst', options: { cacheName: 'ai-runtime', expiration: { maxEntries: 4 }, cacheableResponse: { statuses: [200] } } },
         ],

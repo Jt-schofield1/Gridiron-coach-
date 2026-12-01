@@ -1,0 +1,134 @@
+# Player-detector accuracy + speed check (scripts/detector/eval.mjs). Runs here because GitHub
+# runners can reach huggingface.co and the dev sandbox cannot. Images are downloaded at run time
+# for internal measurement only and are never committed; results (numbers only) go to
+# docs/detector-eval.md.
+name: Detector eval
+on:
+  workflow_dispatch:
+    inputs:
+      tiers: { description: 'tiers to run', default: 'fast,balanced,accurate' }
+      norms: { description: 'input normalisations to compare (imagenet,none)', default: 'imagenet' }
+      limit: { description: 'max images per set (0 = all)', default: '0' }
+      sets: { description: 'datasets: commons (American football, public domain), soccer (CC BY 4.0 proxy)', default: 'commons,soccer' }
+      proposals: { description: 'print N images with predicted boxes (hand-checking labels)', default: '0' }
+      proposal_set: { description: 'set for proposals', default: 'commons' }
+      proposal_tier: { description: 'tier for proposals', default: 'accurate' }
+      tiles: { description: 'tiling modes to compare: off, rN (N rows of tiles + full frame), @W = read frames W px wide', default: 'off,r1,r2' }
+      soccer_limit: { description: 'max soccer images (tiled passes are slow; 0 = all 130)', default: '40' }
+  push:
+    branches: [feat/detector-v2]
+    paths: ['.github/workflows/detector-eval.yml', 'scripts/detector/**', 'src/film/ai/models.ts', 'src/film/ai/preprocess.ts', 'src/film/ai/tiles.ts']
+jobs:
+  eval:
+    # one job per tier so tiled runs (up to 9 detector passes per frame) fit the time limit
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [fast, balanced, accurate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TIER: ${{ matrix.tier }}
+      TIERS: ${{ inputs.tiers || 'fast,balanced,accurate' }}
+      TILES: ${{ inputs.tiles || 'off,r1,r2' }}
+      SOCCER_LIMIT: ${{ inputs.soccer_limit || '40' }}
+      NORMS: ${{ inputs.norms || 'imagenet' }}
+      LIMIT: ${{ inputs.limit || '0' }}
+      SETS: ${{ inputs.sets || 'commons,soccer' }}
+      PROPOSALS: ${{ inputs.proposals || '0' }}
+      PROPOSAL_SET: ${{ inputs.proposal_set || 'commons' }}
+      PROPOSAL_TIER: ${{ inputs.proposal_tier || 'accurate' }}
+      # Free Roboflow key (Settings > Secrets > Actions). Without it the two NFL sets are skipped.
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm i --no-save sharp
+      - name: Model revisions (the commit each tier's `revision` should pin)
+        run: |
+          # informational only (the eval downloads the pinned revisions itself), so a rate-limited
+          # or error answer from the Hub is printed, not fatal: three tier jobs ask at once.
+          for r in rfdetr_nano-ONNX rfdetr_small-ONNX rfdetr_medium-ONNX; do
+            curl -s --retry 4 --retry-delay 5 --retry-all-errors "https://huggingface.co/api/models/onnx-community/$r/revision/main?blobs=true" \
+              | jq -c '{id, sha, license: .cardData.license, model: [(.siblings // [])[] | select(.rfilename == "onnx/model.onnx") | .size][0], error}' \
+              || echo "$r: Hub metadata unavailable"
+          done
+      - uses: actions/cache@v4
+        with: { path: /tmp/models, key: "rfdetr-${{ hashFiles('src/film/ai/models.ts') }}" }
+      # American football: US-government (public-domain) game photos on Wikimedia Commons, people boxed
+      # by hand in scripts/detector/commons-pd.json. commons.mjs re-checks each licence when fetching.
+      - name: Fetch American football set (public domain)
+        if: contains(env.SETS, 'commons')
+        run: node scripts/detector/commons.mjs --out=/tmp/data/commons
+      # Proxy for wide broadcast shots: Football-Player-Detection v3 (Augmented Startups, Roboflow
+      # Universe, CC BY 4.0), mirrored on Hugging Face as keremberke/football-object-detection. It is
+      # association football (soccer), not American football. Test split: 130 frames, 1280x720.
+      - name: Fetch soccer broadcast set (CC BY 4.0)
+        if: contains(env.SETS, 'soccer')
+        run: |
+          mkdir -p /tmp/data/soccer && cd /tmp/data/soccer
+          curl -sfL -o test.zip https://huggingface.co/datasets/keremberke/football-object-detection/resolve/main/data/test.zip
+          unzip -q test.zip && rm test.zip && ls | wc -l
+      # American football, CC BY 4.0, on Roboflow Universe: needs ROBOFLOW_API_KEY.
+      - name: Fetch NFL sets (CC BY 4.0, Roboflow)
+        if: env.ROBOFLOW_API_KEY != ''
+        run: |
+          # which workspace the key belongs to (name only; the key itself is masked)
+          curl -s "https://api.roboflow.com/?api_key=$ROBOFLOW_API_KEY" | jq -c '{workspace, welcome: (.welcome // null)}' || true
+          # one set failing (renamed, made private) must not hide the other
+          node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles > /tmp/data/nfl-roles.path || rm -f /tmp/data/nfl-roles.path
+          node scripts/detector/roboflow.mjs --project=darshana/nfl-player-detection-06af8 --out=/tmp/data/nfl-players > /tmp/data/nfl-players.path || rm -f /tmp/data/nfl-players.path
+          # more American-football sets; roboflow.mjs refuses anything not CC BY 4.0 / public domain
+          node scripts/detector/roboflow.mjs --project=fh-technikum-wien-m15r2/american-football-player-detection --out=/tmp/data/nfl-amfb > /tmp/data/nfl-amfb.path || rm -f /tmp/data/nfl-amfb.path
+          ls /tmp/data/*.path 2>/dev/null || { echo 'no NFL set could be fetched'; exit 1; }
+      - name: Eval
+        if: contains(env.TIERS, matrix.tier)
+        run: |
+          mkdir -p /tmp/results
+          if [ -d /tmp/data/commons ]; then
+            node scripts/detector/eval.mjs --coco=/tmp/data/commons/_annotations.coco.json --name=american-football-pd \
+              --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
+          fi
+          for s in nfl-roles nfl-players nfl-amfb; do
+            if [ -f /tmp/data/$s.path ]; then
+              node scripts/detector/eval.mjs --coco=$(cat /tmp/data/$s.path) --name=$s-cc-by \
+                --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
+            fi
+          done
+          # nfl-amfb frames were exported squashed to 640x640; also score them restored to 16:9 broadcast shape
+          if [ -f /tmp/data/nfl-amfb.path ]; then
+            node scripts/detector/eval.mjs --coco=$(cat /tmp/data/nfl-amfb.path) --name=nfl-amfb-16x9-cc-by --stretch=16:9 \
+              --tiers=$TIER --norms=$NORMS --tiles=off,r1 --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/nfl-amfb-16x9.json
+          fi
+          if [ -d /tmp/data/soccer ]; then
+            node scripts/detector/eval.mjs --coco=/tmp/data/soccer/_annotations.coco.json --name=soccer-broadcast-cc-by \
+              --tiers=$TIER --norms=$NORMS --tiles=$TILES --limit=$SOCCER_LIMIT --cache=/tmp/models --out=/tmp/results/soccer.json
+          fi
+      - name: Proposals (hand-checking)
+        if: env.PROPOSALS != '0' && matrix.tier == env.PROPOSAL_TIER
+        run: |
+          node scripts/detector/eval.mjs --coco=/tmp/data/$PROPOSAL_SET/_annotations.coco.json --name=proposals --tiers=$PROPOSAL_TIER --norms=imagenet \
+            --limit=$PROPOSALS --proposals=$PROPOSALS --cache=/tmp/models | grep '^IMG\|^PROPOSALS'
+      - uses: actions/upload-artifact@v4
+        with: { name: 'detector-eval-${{ matrix.tier }}', path: /tmp/results/ }
+  report:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'detector-eval-*', path: /tmp/results }
+      - name: Report
+        run: |
+          # each tier's set results share a file name, so merge per set across the tier folders
+          node -e '
+            const fs = require("fs"), p = require("path"), by = {};
+            for (const d of fs.readdirSync("/tmp/results")) for (const f of fs.readdirSync(p.join("/tmp/results", d)))
+              (by[f] ??= []).push(...JSON.parse(fs.readFileSync(p.join("/tmp/results", d, f), "utf8")));
+            fs.mkdirSync("/tmp/merged", { recursive: true });
+            for (const [f, rows] of Object.entries(by)) fs.writeFileSync(p.join("/tmp/merged", f), JSON.stringify(rows));'
+          node scripts/detector/report.mjs /tmp/merged/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: detector-eval, path: /tmp/merged/ }
