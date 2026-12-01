@@ -1,7 +1,7 @@
 # Player detector: accuracy and speed per tier
 
 Produced by `.github/workflows/detector-eval.yml` (`scripts/detector/eval.mjs`, tables by
-`scripts/detector/report.mjs`), run 46552841365 on 2026-12-01, and by the `real-model` jobs in
+`scripts/detector/report.mjs`), runs 46552841365 and 46670897709 on 2026-12-01, and by the `real-model` jobs in
 `.github/workflows/ci.yml`, run 46551919559. Numbers only: the images are downloaded inside CI for
 internal measurement and are never committed.
 
@@ -12,39 +12,86 @@ greedy matching at **IoU 0.5**. The app's threshold is **0.35**. Models are pinn
 
 ## Accuracy
 
-### Wide broadcast frames: 130 images, 2268 labelled people
+Latest run: detector-eval 46670897709 (commit 0c8bacd, 2026-12-01). Each tier runs in its own job,
+so ms/frame comes from different runner machines and varies by up to ~2x between runs; use the
+Speed section for tier-to-tier timing and the "passes" count for the cost of tiling.
+
+Tiles column (`src/film/ai/tiles.ts`, the same code the app can run): `off` = one pass on the
+whole frame; `r1` = square full-height tiles (3 on a 16:9 frame) + the full frame; `r2` = two rows
+of tiles + the full frame. Box sizes are COCO buckets on the original image (small < 32x32 px).
+
+### American football, real game film: 18 images, 501 labelled people
+
+`fh-technikum-wien-m15r2/american-football-player-detection` v3, test split (Roboflow Universe,
+**CC BY 4.0**), fetched in CI with the `ROBOFLOW_API_KEY` secret. All-22 style wide shots,
+exported as 640x640 squares; players are tiny (median box 7.9% of frame height, 3.0% of width;
+half the boxes are COCO-small). Labels cover players (382), referees (57), "whitehat" officials (9)
+and five numbered classes (53); all count as people. The ball and root category are ignored.
+
+| Tier | Tiles | Recall @0.35 | Precision @0.35 | Recall @0.25 | Recall @0.5 | AP50 | Recall @0.35 small / medium | ms/frame |
+|---|---|---|---|---|---|---|---|---|
+| Fast (Nano 384) | off | 54.5% | 74.4% | 66.1% | 32.3% | 0.645 | 46.6% / 62.2% | 1294 |
+| Fast | r2 (5 passes) | 75.4% | 52.6% | 80.6% | 62.1% | 0.619 | 76.1% / 74.8% | 6360 |
+| Balanced (Small 512) | off | 57.7% | 76.9% | 71.1% | 34.5% | 0.685 | 53.0% / 62.2% | 2825 |
+| Balanced | r2 (5 passes) | 76.4% | 52.5% | 82.0% | 61.3% | 0.622 | 79.3% / 73.6% | 14137 |
+| Accurate (Medium 576) | off | 55.3% | 74.5% | 69.3% | 32.9% | 0.677 | 46.6% / 63.8% | 3728 |
+| Accurate | r2 (5 passes) | 73.9% | 53.5% | 81.0% | 58.1% | 0.622 | 74.5% / 73.2% | 21357 |
+
+`r1` is a single tile on a square frame and scores the same as `off`. The same 18 frames restored
+to 16:9 (`--stretch=16:9`, to rule out the export squash) score the same untiled (Nano 54.5%
+recall, AP50 0.652); there `r1` gives 67.7% recall at 62.0% precision, AP50 0.658.
+
+**Reading:** out of the box, the COCO-trained detectors find a bit over half the people on wide
+American-football film at the app threshold, with about 3 in 4 boxes correct. Two causes show in
+the diagnostics. First, the players are small: small-box recall is 47-53% against 62-64% for
+medium. Second, the model is unsure about the ones it does find: recall halves between
+confidence 0.25 and 0.5 (66% -> 32% on Fast), so many real players score just under the app's
+0.35 threshold. (The @0.25/@0.35/@0.5 columns are confidence thresholds; matching is IoU 0.5
+throughout.) The detector drops everything under 0.35 before tracking, so ByteTrack's
+low-score pass (0.1-0.5 by design) only ever sees 0.35-0.5. Passing lower-scored boxes to the
+tracker is an untested follow-up. Tiling lifts
+recall (+19-21 points, small players 47% -> 76%) but adds false boxes, so AP50 does not improve.
+The bigger tiers barely help. This is a domain gap: tight clusters of helmeted players in
+formation, filmed from far away, that COCO doesn't cover. Fine-tuning on football film (the
+coach's own, after Christmas; training/README.md) is the real fix; no setting closes it.
+
+### Wide broadcast frames (soccer proxy): first 40 of 130 test images, 717 labelled people
 
 Football-Player-Detection v3, test split (Augmented Startups, Roboflow Universe, CC BY 4.0,
 mirrored on Hugging Face as `keremberke/football-object-detection`). **This is association
-football (soccer), not American football.** It is used as a proxy for wide game-film shots (small
-players on grass, 1280x720 broadcast frames) because it is the largest human-labelled, openly
-licensed set reachable from CI.
+football (soccer), not American football**, 1280x720 broadcast frames. It's capped at 40 images
+because 9-pass tiling is slow; the untiled numbers on all 130 are in the earlier run below.
 
-| Tier | Model | Input | Recall @0.35 | Precision @0.35 | Recall @0.25 | Precision @0.25 | Recall @0.5 | Precision @0.5 | AP50 |
-|---|---|---|---|---|---|---|---|---|---|
-| Fast | RF-DETR Nano | 384 | 86.3% | 93.7% | 90.9% | 87.3% | 72.5% | 96.8% | 0.911 |
-| Balanced | RF-DETR Small | 512 | 91.2% | 94.5% | 94.4% | 88.8% | 80.6% | 97.2% | 0.943 |
-| Accurate | RF-DETR Medium | 576 | 91.3% | 95.0% | 95.0% | 89.3% | 78.8% | 97.5% | 0.955 |
+| Tier | Tiles | Recall @0.35 | Precision @0.35 | Recall @0.5 | AP50 | Recall @0.35 small / medium | ms/frame |
+|---|---|---|---|---|---|---|---|
+| Fast | off | 84.8% | 93.8% | 69.9% | 0.916 | 79.5% / 90.2% | 1242 |
+| Fast | r1 (3 passes) | 93.6% | 88.8% | 87.7% | 0.947 | 90.8% / 96.8% | 3892 |
+| Fast | r2 (9 passes) | 96.9% | 73.8% | 93.4% | 0.944 | 95.2% / 99.1% | 11603 |
+| Balanced | off | 89.5% | 95.3% | 78.5% | 0.950 | 85.4% / 93.7% | 2814 |
+| Balanced | r1 (3 passes) | 95.7% | 90.6% | 89.5% | 0.960 | 93.6% / 98.3% | 8443 |
+| Accurate | off | 89.7% | 95.7% | 75.3% | 0.959 | 84.9% / 94.5% | 3653 |
+| Accurate | r1 (3 passes) | 95.3% | 91.1% | 89.0% | 0.968 | 93.0% / 98.0% | 11140 |
 
-### American football: 4 images, 17 labelled people
+All 130 images, untiled (run 46552841365): Fast 86.3% / 93.7% / AP50 0.911, Balanced 91.2% /
+94.5% / 0.943, Accurate 91.3% / 95.0% / 0.955.
+
+### American football photos (sanity check): 4 images, 17 labelled people
 
 Public-domain (US government) game photos from Wikimedia Commons, listed with hand-checked boxes
-in `scripts/detector/commons-pd.json` (players and officials on the field; sidelines and stands
-ignored). Small and biased: the boxes were seeded from the Accurate model's own proposals, and
-only clean action shots are included. Treat it as a sanity check that the models work on
-American football uniforms and helmets, not as a tier comparison.
+in `scripts/detector/commons-pd.json`. Close-up, large players. Small and biased (boxes seeded from
+the Accurate model's proposals): a check that the models handle uniforms and helmets, not a
+benchmark. Untiled: Fast 94.1% recall / 100% precision / AP50 0.981, Balanced 94.1% / 94.1% /
+0.967, Accurate 94.1% / 100% / 0.997. Tiling doesn't hurt large players (r1: 94-100% recall).
 
-| Tier | Model | Recall @0.35 | Precision @0.35 | AP50 |
-|---|---|---|---|---|
-| Fast | RF-DETR Nano | 94.1% | 100.0% | 0.981 |
-| Balanced | RF-DETR Small | 94.1% | 94.1% | 0.967 |
-| Accurate | RF-DETR Medium | 94.1% | 100.0% | 0.997 |
+### Tiling: decision
 
-Not measured: the two American football sets requested on Roboflow Universe
-(`elexoft/nfl_player_roles_detection`, `darshana/nfl-player-detection-06af8`, CC BY 4.0). The
-Roboflow API answers 401 without a key and Universe pages sit behind a browser challenge. With a
-free Roboflow API key saved as the repository secret `ROBOFLOW_API_KEY`, the eval workflow
-downloads both (`scripts/detector/roboflow.mjs`) and adds their tables.
+Tiling stays **off by default** (`DetectorConfig.tiles`, available to the pipeline but not yet in
+the film room UI). On real American-football film it trades precision for recall at 3-5x the
+compute without raising AP50; on broadcast-style frames `r1` is a real gain (+5-9 recall points,
+AP50 +0.01-0.03) at 3x the compute, which only a WebGPU laptop can afford. Untiled Medium beats
+tiled Nano on both sets for less compute, so choosing a bigger tier is the better first step. A
+"merge body-part fragments" filter was tried and left off: it removed real players inside loose
+boxes (photo-set recall 100% -> 65%) and gained little precision.
 
 Normalisation check: Nano with ImageNet normalisation scored AP50 0.911 against 0.893 for raw
 0..1 input on the broadcast set (recall @0.35 86.3% vs 83.7%), so the app keeps ImageNet
