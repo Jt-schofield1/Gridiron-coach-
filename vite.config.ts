@@ -24,13 +24,17 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // App shell + code offline. Never precache video or AI models (too big); models use runtime cache.
+        // App shell + code offline. Never precache video or AI models (too big). Detector models are
+        // stored by the app itself in Cache Storage (src/film/ai/modelStore.ts) with download progress,
+        // size checks and a remove button, so the service worker leaves them alone (no second copy).
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: '/index.html',
+        // The onnxruntime WASM runtime (~20 MB, too big to precache) is kept after first use so a
+        // stored model can still run with no network.
         runtimeCaching: [
-          { urlPattern: ({ url }) => url.hostname.endsWith('huggingface.co') || url.hostname.endsWith('hf.co'),
-            handler: 'CacheFirst', options: { cacheName: 'ai-models', expiration: { maxEntries: 20 } } },
+          { urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.endsWith('.wasm'),
+            handler: 'CacheFirst', options: { cacheName: 'ort-runtime', expiration: { maxEntries: 4 } } },
         ],
       },
     }),

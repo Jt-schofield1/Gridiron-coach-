@@ -1,10 +1,12 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, BarChart3, Check, Crosshair, FileWarning, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowLeft, BarChart3, Check, Cpu, Crosshair, FileWarning, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { db } from '../data/db'
 import { Button, FieldProgress, Slab, spring } from '../ui/kit'
+import { megabytes, TIERS } from './ai/models'
 import Calibrate from './Calibrate'
+import DetectorPicker from './DetectorPicker'
 import type { Go } from './FilmRoom'
 import { TYPE_LABEL, clock, filmTitle, shortDate, type Film } from './model'
 import Review from './Review'
@@ -41,6 +43,7 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
   const failed = runner.filmId === film.id && runner.error
   const video = useVideoUrl(film)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [pickDetector, setPickDetector] = useState(false)
 
   const del = async () => {
     await db.transaction('rw', db.films, db.filmPlays, db.filmBlobs, async () => {
@@ -74,6 +77,7 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
         {plays && plays.length > 0 && !running && (
           <>
             <Button variant="ghost" onClick={() => go({ film: film.id, view: 'calibrate' })} disabled={!video.url}><Crosshair className="size-5" />{film.calibration ? 'Field setup' : 'Set up field'}</Button>
+            <Button variant="ghost" onClick={() => setPickDetector(true)} data-testid="detector-settings"><Cpu className="size-5" />Detector</Button>
             <Button variant="ghost" onClick={() => void runner.run(film)} disabled={!!runner.stage}><RotateCcw className="size-5" />Run again</Button>
           </>
         )}
@@ -98,6 +102,16 @@ export default function FilmView({ film, calibrating, go }: { film: Film; calibr
         ) : null}
       </div>
 
+      <AnimatePresence>
+        {pickDetector && (
+          <Sheet title="Player detector" onClose={() => setPickDetector(false)} footer={
+            <><Button onClick={() => setPickDetector(false)}>Done</Button><Button variant="line" onClick={() => { setPickDetector(false); void runner.run(film) }} disabled={!!runner.stage}><RotateCcw className="size-5" />Run again</Button></>
+          }>
+            <p className="mb-4 text-muted">Bigger models find more players in wide shots but take longer. The choice applies to the next breakdown.</p>
+            <DetectorPicker />
+          </Sheet>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {confirmDelete && (
           <Sheet title="Delete this film?" onClose={() => setConfirmDelete(false)} footer={
@@ -127,6 +141,10 @@ function Start({ film, error, canCalibrate, onCalibrate, onRun }: { film: Film; 
             action={<Slab onClick={onRun} data-testid="break-down">Break down film</Slab>} />
           <StepRow n={3} done={false} title="Review and tag" body="Step through each play with J and K, confirm the suggestions, add down, distance and result." />
         </ol>
+        <section className="mt-4 border-t border-line pt-5" aria-labelledby="detector-heading">
+          <h3 id="detector-heading" className="mb-2 font-display text-3xl">Player detector</h3>
+          <DetectorPicker />
+        </section>
         {error && <p className="mt-6 border-l-4 border-secondary-text pl-3 font-semibold text-secondary-text" role="alert">Breakdown stopped: {error}</p>}
       </div>
     </div>
@@ -156,7 +174,7 @@ const STAGES: { id: Stage; label: string }[] = [
 
 /** Scoreboard-style progress: a broadcast bar, the drive down the field, and the stage list. */
 function Breakdown({ film }: { film: Film }) {
-  const { stage, progress, detector, basicReason, startedAt, cancel } = useRunner()
+  const { stage, progress, detector, basicReason, tier, tierNote, download, startedAt, cancel } = useRunner()
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500)
@@ -188,6 +206,20 @@ function Breakdown({ film }: { film: Film }) {
             </li>
           ))}
         </ol>
+        {detector === 'model' && tier && (
+          <div className="mx-6 mb-4 flex flex-col gap-2" data-testid="model-status">
+            <p className="text-sm font-semibold text-muted">Detector: <span className="text-ink">{TIERS[tier].label}</span> ({TIERS[tier].model})</p>
+            {stage === 'model' && download && download.loaded < download.total && (
+              <div data-testid="model-download">
+                <p className="text-sm text-muted" aria-live="polite">Downloading {megabytes(download.loaded)} of {megabytes(download.total)} MB. Only the first time; after that it works offline.</p>
+                <div className="mt-1 h-2 bg-surface-2" role="progressbar" aria-label="Model download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((100 * download.loaded) / download.total)}>
+                  <div className="h-full bg-primary transition-[width]" style={{ width: `${(100 * download.loaded) / download.total}%` }} />
+                </div>
+              </div>
+            )}
+            {tierNote && <p className="border-l-4 border-secondary-text bg-surface-2 px-4 py-2 text-sm">{tierNote}</p>}
+          </div>
+        )}
         <AnimatePresence>
           {detector === 'basic' && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} transition={spring} className="overflow-hidden" data-testid="basic-detector">

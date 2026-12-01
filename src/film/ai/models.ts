@@ -28,7 +28,16 @@ export interface ModelTier {
   inputSize: number
   /** COCO val2017 AP50:95 published by the RF-DETR authors */
   cocoAp: number
+  /** input normalisation (ImageNet for RF-DETR), applied after scaling pixels to 0..1 */
+  mean: [number, number, number]
+  std: [number, number, number]
+  /** licence of the weights + where it is stated */
+  licence: { name: string; url: string }
 }
+
+// Duplicated from preprocess.ts on purpose: this file has no runtime imports so Node can load it directly.
+const IMAGENET = { mean: [0.485, 0.456, 0.406] as [number, number, number], std: [0.229, 0.224, 0.225] as [number, number, number] }
+const apache = (repo: string) => ({ name: 'Apache-2.0', url: `https://huggingface.co/${repo}` })
 
 export const HF_BASE = 'https://huggingface.co'
 
@@ -39,11 +48,13 @@ export const TIERS: Record<TierId, ModelTier> = {
     blurb: 'Smallest model. Best for iPad and computers without fast graphics.',
     model: 'RF-DETR Nano',
     repo: 'onnx-community/rfdetr_nano-ONNX',
-    revision: 'main',
+    revision: 'eae21cee0687a91bcf9fa071605c48d7705d2d91',
     file: 'onnx/model.onnx',
     bytes: 108_074_865,
     inputSize: 384,
     cocoAp: 48.4,
+    ...IMAGENET,
+    licence: apache('onnx-community/rfdetr_nano-ONNX'),
   },
   balanced: {
     id: 'balanced',
@@ -51,11 +62,13 @@ export const TIERS: Record<TierId, ModelTier> = {
     blurb: 'Finds more players in wide shots. Needs WebGPU graphics to stay quick.',
     model: 'RF-DETR Small',
     repo: 'onnx-community/rfdetr_small-ONNX',
-    revision: 'main',
+    revision: '63463b68b200177d1fea7015f11f3cebb0ba4eeb',
     file: 'onnx/model.onnx',
     bytes: 114_680_416,
     inputSize: 512,
     cocoAp: 53.0,
+    ...IMAGENET,
+    licence: apache('onnx-community/rfdetr_small-ONNX'),
   },
   accurate: {
     id: 'accurate',
@@ -63,11 +76,13 @@ export const TIERS: Record<TierId, ModelTier> = {
     blurb: 'Largest model. Slowest; for a laptop with good graphics and time to spare.',
     model: 'RF-DETR Medium',
     repo: 'onnx-community/rfdetr_medium-ONNX',
-    revision: 'main',
+    revision: '8553cefdd984bbaeb9d9ca8743d6a6a1c3e29dce',
     file: 'onnx/model.onnx',
     bytes: 121_015_411,
     inputSize: 576,
     cocoAp: 54.7,
+    ...IMAGENET,
+    licence: apache('onnx-community/rfdetr_medium-ONNX'),
   },
 }
 
@@ -78,6 +93,11 @@ export function modelUrl(t: ModelTier): string {
 }
 
 export const megabytes = (bytes: number) => Math.round(bytes / 1e6)
+
+/** The detector settings for a tier (structurally a Partial<DetectorConfig>). */
+export function tierConfig(t: ModelTier) {
+  return { modelUrl: modelUrl(t), expectedBytes: t.bytes, inputSize: t.inputSize, mean: t.mean, std: t.std }
+}
 
 export interface DeviceCaps {
   /** navigator.gpu returned an adapter */

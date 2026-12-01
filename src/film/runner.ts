@@ -6,8 +6,9 @@ import { create } from 'zustand'
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url'
 import { db, uid } from '../data/db'
 import { FilmAI } from './ai/client'
-import { DEFAULT_MODEL_URL } from './ai/detector'
+import { probeDevice, tierConfig, TIERS, type TierId } from './ai/models'
 import type { DetectorSpec } from './ai/worker'
+import { effectiveTier, pickAvailableTier, useDetectorChoice } from './detectorChoice'
 import { playsFromAnalysis, suggest } from './analysis'
 import type { Film, FilmPlay } from './model'
 import { loadVideo } from './storage'
@@ -22,6 +23,12 @@ export interface RunState {
   /** detector in use: 'model' (RF-DETR) or 'basic' (model-free blob detector) */
   detector: 'model' | 'basic' | null
   basicReason: string | null
+  /** model tier in use when detector === 'model' */
+  tier: TierId | null
+  /** set when the chosen tier wasn't available offline and a stored one stands in */
+  tierNote: string | null
+  /** model bytes loaded / total while the detector loads */
+  download: { loaded: number; total: number } | null
   startedAt: number
   error: string | null
   run: (film: Film) => Promise<void>
@@ -31,19 +38,13 @@ export interface RunState {
 let ai: FilmAI | null = null
 let runToken = 0
 
-/** Is the AI model reachable (cached by the service worker, or online)? Short timeout so offline doesn't stall. */
-async function modelReachable(): Promise<boolean> {
-  if (new URLSearchParams(location.search).get('detector') === 'basic') return false
-  try {
-    if (typeof caches !== 'undefined' && (await caches.match(DEFAULT_MODEL_URL))) return true
-  } catch {
-    /* no cache storage */
-  }
+/** Can the model host be reached? Short timeout so a bad network doesn't stall the breakdown. */
+async function hostReachable(url: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
   const ctl = new AbortController()
   const t = setTimeout(() => ctl.abort(), 5000)
   try {
-    const r = await fetch(DEFAULT_MODEL_URL, { method: 'HEAD', signal: ctl.signal })
+    const r = await fetch(url, { method: 'HEAD', signal: ctl.signal })
     return r.ok
   } catch {
     return false
@@ -58,6 +59,9 @@ export const useRunner = create<RunState>((set, get) => ({
   progress: 0,
   detector: null,
   basicReason: null,
+  tier: null,
+  tierNote: null,
+  download: null,
   startedAt: 0,
   error: null,
 
@@ -72,19 +76,23 @@ export const useRunner = create<RunState>((set, get) => ({
     if (get().stage) return
     const token = ++runToken
     const live = () => token === runToken
-    set({ filmId: film.id, stage: 'loading', progress: 0, detector: null, basicReason: null, error: null, startedAt: Date.now() })
+    set({ filmId: film.id, stage: 'loading', progress: 0, detector: null, basicReason: null, tier: null, tierNote: null, download: null, error: null, startedAt: Date.now() })
     try {
       const loaded = await loadVideo(film.id, film.media, true)
       if (!loaded.ok) throw new Error(loaded.message)
       set({ stage: 'model' })
-      const useModel = await modelReachable()
+      const want = effectiveTier(useDetectorChoice.getState().choice, await probeDevice())
+      const pick = new URLSearchParams(location.search).get('detector') === 'basic' ? { tier: null, substituted: false } : await pickAvailableTier(want, hostReachable)
       if (!live()) return
-      const detector: DetectorSpec = useModel
-        ? { kind: 'rfdetr', config: { modelUrl: DEFAULT_MODEL_URL, wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href } } }
+      const tier = pick.tier
+      const detector: DetectorSpec = tier
+        ? { kind: 'rfdetr', config: { ...tierConfig(TIERS[tier]), wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href } } }
         : { kind: 'blob' }
       set({
-        detector: useModel ? 'model' : 'basic',
-        basicReason: useModel ? null : 'The AI player detector couldn’t be downloaded (offline, or the model host is blocked on this network).',
+        detector: tier ? 'model' : 'basic',
+        tier,
+        tierNote: pick.substituted && tier ? `${TIERS[want].label} isn’t downloaded and the model host can’t be reached, so the stored ${TIERS[tier].label} model is running instead.` : null,
+        basicReason: tier ? null : 'The AI player detector couldn’t be downloaded (offline, or the model host is blocked on this network).',
       })
       ai ??= new FilmAI()
       const result = await ai.analyze({
@@ -93,19 +101,24 @@ export const useRunner = create<RunState>((set, get) => ({
         options: { fps: 5 },
         onStatus: (s) => {
           if (live() && /unavailable|blob detector/i.test(s)) {
-            set({ detector: 'basic', basicReason: 'The AI player detector couldn’t be loaded on this device.' })
+            set({ detector: 'basic', tier: null, download: null, basicReason: 'The AI player detector couldn’t be loaded on this device.' })
           }
+        },
+        onDownload: (loaded, total) => {
+          if (live()) set({ download: { loaded, total } })
         },
         onProgress: (p) => {
           if (!live()) return
           const frac = p.total ? Math.min(1, p.done / p.total) : 0
-          if (p.stage === 'motion') set({ stage: 'motion', progress: 0.05 + 0.3 * frac })
+          if (p.stage === 'motion') set({ stage: 'motion', download: null, progress: 0.05 + 0.3 * frac })
           else if (p.stage === 'detect') set({ stage: 'detect', progress: 0.35 + 0.6 * frac })
         },
       })
       if (!live()) return
       set({ stage: 'saving', progress: 0.97 })
       const basic = /blob/i.test(result.timings.backend)
+      const usedTier = basic ? null : get().tier
+      void useDetectorChoice.getState().refresh()
       if (basic && get().detector !== 'basic') set({ detector: 'basic', basicReason: get().basicReason ?? 'The AI player detector couldn’t be loaded on this device.' })
 
       const fresh = await db.films.get(film.id)
@@ -123,7 +136,7 @@ export const useRunner = create<RunState>((set, get) => ({
         await db.filmPlays.bulkPut(plays)
         await db.films.update(film.id, {
           duration: result.info.duration || film.duration,
-          analysis: { at: Date.now(), backend: result.timings.backend, basic, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000) },
+          analysis: { at: Date.now(), backend: usedTier ? `${TIERS[usedTier].model}, ${result.timings.backend}` : result.timings.backend, basic, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000) },
         })
       })
       set({ stage: null, progress: 1, filmId: null })
