@@ -11,7 +11,7 @@ import type { DefenseCall, Play } from '../../playbook/model'
 import { OFFENSE_CATALOG, offenseById } from '../../playbook/library/offense'
 import { buildDefense } from '../../playbook/library/defense'
 import { BALL_STRIDE, simulate, type SimResult } from '../sim'
-import { bakeAnimTracks, CH, NCH, readTrack } from './animTrack'
+import { bakeAnimTracks, CH, NCH } from './animTrack'
 import { MESH_LEAD, findExchanges, newPlan, planAt, type Anchor, type BallPlan } from './hands'
 
 const stamp = (p: Omit<Play, 'id' | 'createdAt' | 'updatedAt'>, id: string) => ({ ...p, id, createdAt: 0, updatedAt: 0 }) as Play
@@ -28,8 +28,10 @@ const same = (a: Anchor, b: Anchor) => a.p === b.p && a.k === b.k
 function timeline(sim: SimResult) {
   const xs = findExchanges(sim)
   const tr = bakeAnimTracks(sim)
-  const ch = new Float32Array(NCH)
-  const chest = (i: number, t: number) => readTrack(tr, sim, i, t, ch)[CH.chest]
+  const chest = (i: number, t: number) => {
+    const f = Math.round(Math.max(0, Math.min(tr.frames - 1, (t - sim.tStart) / sim.dt)))
+    return tr.data[(f * tr.n + i) * NCH + CH.chest]
+  }
   const plans: { t: number; p: BallPlan }[] = []
   for (let f = 0; f < sim.frameCount; f++) {
     const t = sim.tStart + f * sim.dt
@@ -107,5 +109,5 @@ describe('hands on the ball', () => {
       }
     }
     expect(bad).toEqual([])
-  })
+  }, 120_000) // simulates and bakes every library play (like fidelity.test.ts); CI runners are ~4x slower
 })
