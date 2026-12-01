@@ -8,7 +8,6 @@
  *   ROBOFLOW_API_KEY=... node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles
  *
  * Prints the path of the split to evaluate (test, else valid, else train).
- * Note: written against Roboflow's documented REST API; not yet run here (no key in this repo).
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -33,8 +32,17 @@ const info = await api(project)
 const licence = String(info.project?.license ?? info.license ?? '')
 console.error(`${project}: licence "${licence}", ${info.versions?.length ?? 0} versions`)
 if (!/cc by 4\.0|public domain|cc0/i.test(licence)) throw new Error(`refusing ${project}: licence "${licence}" is not CC BY 4.0 / public domain`)
-const version = arg('version') ?? String(Math.max(...(info.versions ?? []).map((v) => Number(String(v.id).split('/').pop()))))
-if (!version || version === '-Infinity') throw new Error(`${project} has no versions`)
+// Universe projects don't always list versions on the project record: fall back to probing 1..20.
+const listed = [...(info.versions ?? []), ...(info.project?.versions ?? [])].map((v) => Number(String(v.id ?? v).split('/').pop())).filter(Number.isFinite)
+let version = arg('version') ?? (listed.length ? String(Math.max(...listed)) : undefined)
+if (!version) {
+  console.error(`${project}: no versions listed (keys: ${Object.keys(info.project ?? info).join(',')}); probing`)
+  for (let v = 20; v >= 1 && !version; v--) {
+    const r = await fetch(`https://api.roboflow.com/${project}/${v}?api_key=${encodeURIComponent(key)}`)
+    if (r.ok) version = String(v)
+  }
+}
+if (!version) throw new Error(`${project} has no reachable versions`)
 
 // The export may need generating first; poll until Roboflow returns a link.
 let link

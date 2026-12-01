@@ -66,6 +66,8 @@ jobs:
           # one set failing (renamed, made private) must not hide the other
           node scripts/detector/roboflow.mjs --project=elexoft/nfl_player_roles_detection --out=/tmp/data/nfl-roles > /tmp/data/nfl-roles.path || rm -f /tmp/data/nfl-roles.path
           node scripts/detector/roboflow.mjs --project=darshana/nfl-player-detection-06af8 --out=/tmp/data/nfl-players > /tmp/data/nfl-players.path || rm -f /tmp/data/nfl-players.path
+          # more American-football sets; roboflow.mjs refuses anything not CC BY 4.0 / public domain
+          node scripts/detector/roboflow.mjs --project=fh-technikum-wien-m15r2/american-football-player-detection --out=/tmp/data/nfl-amfb > /tmp/data/nfl-amfb.path || rm -f /tmp/data/nfl-amfb.path
           ls /tmp/data/*.path 2>/dev/null || { echo 'no NFL set could be fetched'; exit 1; }
       - name: Eval
         run: |
@@ -74,7 +76,7 @@ jobs:
             node scripts/detector/eval.mjs --coco=/tmp/data/commons/_annotations.coco.json --name=american-football-pd \
               --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/commons.json
           fi
-          for s in nfl-roles nfl-players; do
+          for s in nfl-roles nfl-players nfl-amfb; do
             if [ -f /tmp/data/$s.path ]; then
               node scripts/detector/eval.mjs --coco=$(cat /tmp/data/$s.path) --name=$s-cc-by \
                 --tiers=$TIERS --norms=$NORMS --limit=$LIMIT --cache=/tmp/models --out=/tmp/results/$s.json
