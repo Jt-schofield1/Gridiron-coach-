@@ -29,7 +29,7 @@ CPU runner: eval.mjs baseline vs fine-tuned on the held-out nfl-amfb test split 
 | CC BY sets | `sources/roboflow_ccby.py` | Reads each candidate's licence from the Roboflow API, vets it (`licences.py`), downloads COCO, maps every person class to `player`, drops balls, dedups across sets by pHash, drops anything near a held-out image. Writes `roboflow-manifest.json` and `ATTRIBUTION.md`. `--thumbs N` prints sample frames to the log for a human footage check. |
 | PD media | `sources/commons.py`, `sources/dvids.py` | MediaWiki / DVIDS search; licence verified **per file** from `extmetadata` (PD-USGov template or category, no "courtesy" or network credit). DVIDS only runs when `DVIDS_API_KEY` is set. |
 | Frames | `frames.py` | ffmpeg at 10 fps (tracking), shot cuts by pHash jumps, every 5th frame (2 fps) is a training candidate; dedup + held-out check. |
-| Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: frames under 25% field skipped; boxes with under 30% of their bottom half on the field dropped; ByteTrack (`trackers`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
+| Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: frames under 25% field skipped; boxes with under 30% of their bottom half on the field dropped; ByteTrack (`supervision`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
 | Assemble | `assemble.py`, `augment.py` | Merges the CC BY sets and pseudo-labels, **fails the build** if any image is within 8 bits of a held-out image, then adds zoom-out mosaics: 2-4 images downscaled 0.1-0.5x onto a field-coloured canvas, with flip, brightness and motion blur. |
 | Train + export | `train_rfdetr.py` | Student RF-DETR Nano (384) or Small (512) from COCO weights; RF-DETR's own flip + multi-scale aug on top; `model.export(shape=(S,S), opset_version=17)`; `classmap.json` from the logits. |
 | Eval | `scripts/detector/eval.mjs` | Browser code path; baseline tier vs `--modelFile --classmap` on the held-out set. |
@@ -68,7 +68,7 @@ assumed public domain: it goes through the same API licence check as every other
 | Piece | Licence |
 | --- | --- |
 | RF-DETR code + Nano/Small/Medium/Large weights | Apache-2.0 (never Atto/Femto/Pico/XL/2XL: PML) |
-| `trackers` (ByteTrack) | Apache-2.0 (supervision >= 0.27 moved ByteTrack there; `supervision` itself is MIT) |
+| `supervision` 0.30 (ByteTrack) | MIT (pinned: later releases moved ByteTrack to `trackers`, which conflicts with rfdetr 1.12.1) |
 | `ensemble-boxes` (WBF) | MIT |
 | `imagehash` (pHash) | BSD-2-Clause |
 | No Ultralytics / YOLOv5+ / AlbumentationsX | AGPL: never |

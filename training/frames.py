@@ -64,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--files", type=Path, action="append", required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--heldout-phash", type=Path)
-    ap.add_argument("--max-seconds", type=float, default=180, help="per video")
+    ap.add_argument("--max-seconds", type=float, default=45, help="per video (spread the budget over more games)")
+    ap.add_argument("--max-total-frames", type=int, default=9000, help="10 fps frames over all videos (Kaggle dataset size, teacher time)")
     ap.add_argument("--max-clips", type=int, default=0)
     ap.add_argument("--root", type=Path, help="paths in frames.json are relative to this (default: parent of --out)")
     a = ap.parse_args(argv)
@@ -90,15 +91,21 @@ def main(argv: list[str] | None = None) -> int:
     videos = [x for x in items if x["kind"] == "video"]
     if a.max_clips:
         videos = videos[: a.max_clips]
+    total = 0
     for vi, it in enumerate(videos):
+        left = a.max_total_frames - total
+        if left < TRACK_FPS * 2:
+            print(f"frame budget spent; {len(videos) - vi} videos not decoded", file=sys.stderr)
+            break
         d = a.out / "clips" / f"clip{vi:04d}"
         try:
-            frames = extract(Path(it["path"]), d, max_seconds=a.max_seconds)
+            frames = extract(Path(it["path"]), d, max_seconds=min(a.max_seconds, left / TRACK_FPS))
         except subprocess.CalledProcessError as e:
             print(f"ffmpeg failed on {it['title']}: {e}", file=sys.stderr)
             continue
         if not frames:
             continue
+        total += len(frames)
         hashes = [leakage.phash_file(p) for p in frames]
         segs = split_segments(hashes)
         tr = train_indices(len(frames), segments=segs)

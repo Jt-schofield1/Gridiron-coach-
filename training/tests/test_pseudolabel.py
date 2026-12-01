@@ -187,7 +187,7 @@ def test_track_shot_assigns_ids_back_to_inputs():
 
 
 def test_real_bytetrack_confirms_a_steady_low_score_player():
-    pytest.importorskip("trackers")
+    pytest.importorskip("supervision")
     n = 12
     # a steady 0.35 player for 12 frames is confirmed (first frame included); a 0.25 flicker for 3 frames is not
     dets = [(np.array([_box(10 + 2 * i), _box(300 + i)] + ([_box(500)] if i < 3 else [])),

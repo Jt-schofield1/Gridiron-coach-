@@ -11,8 +11,7 @@ MIT) and each fused score is rescaled by how many passes could have seen that sp
 Filters, in order:
   1. Field: frames with under 25% field are skipped (crowd, sideline, interviews); boxes with
      under 30% of their bottom half on the green field region are dropped (stands, benches).
-  2. Tracks (video only, 10 fps): ByteTrack (`trackers`, Apache-2.0; supervision >= 0.27 moved it
-     there) links boxes over each shot. Score >= 0.5: kept. 0.2-0.5: kept only when its track lasts
+  2. Tracks (video only, 10 fps): ByteTrack (supervision 0.30, MIT) links boxes over each shot. Score >= 0.5: kept. 0.2-0.5: kept only when its track lasts
      >= 8 frames at 10 fps, otherwise "uncertain". Tracks may start at 0.3 (TRACK_BIRTH), so a
      distant player who never reaches 0.5 can still be confirmed by persistence; 0.2-0.3 boxes
      can only extend a track (ByteTrack's second association). Gaps of <= 3 frames inside a kept track are
@@ -269,16 +268,25 @@ def iou(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def make_tracker(fps: float):
-    """ByteTrack from `trackers` (Apache-2.0); supervision < 0.27 shipped the same algorithm as sv.ByteTrack (MIT)."""
-    try:
-        from trackers import ByteTrackTracker
+    """
+    ByteTrack from supervision (MIT), pinned to 0.30: the last release that has sv.ByteTrack and whose
+    pydeprecate pin is compatible with rfdetr 1.12.1. Newer supervision moved it to the `trackers`
+    package (Apache-2.0), used here if sv.ByteTrack is gone (trackers 2.7 can't be co-installed with rfdetr 1.12.1).
+    """
+    import supervision as sv
 
-        return ByteTrackTracker(lost_track_buffer=int(fps), frame_rate=fps, track_activation_threshold=TRACK_BIRTH,
-                                minimum_consecutive_frames=1, high_conf_det_threshold=TRACK_BIRTH, minimum_iou_threshold=0.1)
-    except ImportError:
-        import supervision as sv
+    if hasattr(sv, "ByteTrack"):
+        import warnings
 
-        return sv.ByteTrack(track_activation_threshold=TRACK_BIRTH, lost_track_buffer=int(fps), frame_rate=int(fps), minimum_consecutive_frames=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            # sv.ByteTrack starts tracks at track_activation_threshold + 0.1
+            return sv.ByteTrack(track_activation_threshold=TRACK_BIRTH - 0.1, lost_track_buffer=int(fps), minimum_matching_threshold=0.8,
+                                frame_rate=int(fps), minimum_consecutive_frames=1)
+    from trackers import ByteTrackTracker
+
+    return ByteTrackTracker(lost_track_buffer=int(fps), frame_rate=fps, track_activation_threshold=TRACK_BIRTH,
+                            minimum_consecutive_frames=1, high_conf_det_threshold=TRACK_BIRTH, minimum_iou_threshold=0.1)
 
 
 def track_shot(dets_per_frame: list[tuple[np.ndarray, np.ndarray]], fps: float, tracker_factory: Callable[[float], Any] = make_tracker

@@ -26,6 +26,9 @@ on:
     branches: [feat/detector-finetune]
     paths: ['.github/workflows/finetune.yml']
 concurrency: { group: detector-finetune, cancel-in-progress: false }
+defaults:
+  run:
+    shell: bash  # = bash -eo pipefail: a failing command in a `| tee` pipeline fails the step
 env:
   SMOKE: ${{ github.event_name == 'push' || inputs.smoke }}
   COLLECT: ${{ inputs.collect }}
@@ -77,6 +80,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: pip install -r training/requirements.txt
+      - name: Install ffmpeg
+        run: |
+          for i in 1 2 3; do sudo apt-get install -y -q ffmpeg >/dev/null && break; sudo apt-get update -q || true; sleep 10; done
+          ffmpeg -version | head -1
       - name: Held-out eval images (never trained on)
         run: |
           mkdir -p /tmp/heldout /tmp/ft
@@ -92,7 +99,8 @@ jobs:
         run: |
           extra=""; [ "$SMOKE" = "true" ] && extra="--max-sets 1 --max-images 12"
           python -m training.sources.roboflow_ccby --out /tmp/ft/roboflow --raw /tmp/roboflow-raw \
-            --heldout-phash /tmp/ft/heldout-phash.json --thumbs ${{ inputs.thumbs || '3' }} $extra | tee /tmp/roboflow.log | grep -v '^THUMB'
+            --heldout-phash /tmp/ft/heldout-phash.json --thumbs ${{ inputs.thumbs || '3' }} $extra | tee /tmp/roboflow.log
+          # THUMB lines (base64 JPEG samples) stay in the log for the footage check; the summary gets the decisions
           grep '^SET ' /tmp/roboflow.log >> "$GITHUB_STEP_SUMMARY" || true
       - name: Public-domain Wikimedia Commons (PD-USGov)
         if: contains(env.SOURCES, 'commons')

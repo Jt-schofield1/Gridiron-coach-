@@ -30,9 +30,12 @@ from pathlib import Path
 DEFAULTS = {
     "student": "nano", "resolution": 384, "epochs": 30, "batch_size": 8, "grad_accum": 2, "lr": 1e-4,
     "teacher": "large", "max_frames": 6000, "max_stills": 0, "mosaics": 0.5, "max_mosaics": 0,
-    "smoke": False, "early_stopping": True, "num_workers": 2,
+    "smoke": False, "early_stopping": True, "num_workers": 2, "train_hours": 4.0,
 }
-PIP = ["rfdetr[train,onnx]==1.12.1", "ensemble-boxes==1.0.11", "imagehash==4.3.2", "trackers==2.7.1", "onnxruntime"]
+# Rough T4 training throughput (images/s, AMP, default batch) used only to cap epochs so a run fits the
+# Kaggle session and the workflow's wait. Conservative guesses; the log prints the real epoch times.
+T4_IMAGES_PER_S = {"nano": 18.0, "small": 8.0, "medium": 5.0}
+PIP = ["rfdetr[train,onnx]==1.12.1", "ensemble-boxes==1.0.11", "imagehash==4.3.2", "supervision==0.30.0", "onnxruntime"]
 
 
 def log(msg: str) -> None:
@@ -119,9 +122,19 @@ def main() -> int:
     (out / "dataset-stats.json").write_text(json.dumps(notes["dataset_stats"], indent=1))
     (work / "notes.json").write_text(json.dumps(notes))
 
+    n_train = notes["dataset_stats"]["train_images"] + notes["dataset_stats"].get("mosaics", 0)
+    epochs = int(params["epochs"])
+    if not smoke:
+        fit = int(params["train_hours"] * 3600 * T4_IMAGES_PER_S.get(params["student"], 5.0) / max(n_train, 1))
+        if fit < epochs:
+            log(f"capping epochs {epochs} -> {max(fit, 3)} so {n_train} images fit {params['train_hours']} h on a T4")
+            epochs = max(fit, 3)
+    notes["epochs_run"] = epochs
+    (work / "notes.json").write_text(json.dumps(notes))
+
     train_out = work / "train-out"
     sys.argv = ["train_rfdetr.py", "--dataset-dir", str(ds), "--model", params["student"], "--resolution", str(params["resolution"]),
-                "--epochs", str(params["epochs"]), "--batch-size", str(params["batch_size"]), "--grad-accum", str(params["grad_accum"]),
+                "--epochs", str(epochs), "--batch-size", str(params["batch_size"]), "--grad-accum", str(params["grad_accum"]),
                 "--lr", str(params["lr"]), "--num-workers", str(params["num_workers"]), "--output-dir", str(train_out), "--notes", str(work / "notes.json")]
     if params["early_stopping"] and not smoke:
         sys.argv.append("--early-stopping")

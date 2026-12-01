@@ -20,6 +20,7 @@ from typing import Any
 CC_BY_4_URL = "https://creativecommons.org/licenses/by/4.0/"
 
 # Words that mean the footage almost certainly belongs to a broadcaster, a league or another team.
+NCAA_FLAG_TEXT = "NCAA/college broadcast"
 RED_FLAGS: dict[str, str] = {
     r"\bnfl\b|\bnfl[_-]": "NFL footage (league-owned broadcast / All-22 film)",
     r"all[\s_-]?22": "All-22 coaches film (league-owned)",
@@ -30,12 +31,19 @@ RED_FLAGS: dict[str, str] = {
     r"hudl": "Hudl footage (belongs to the teams that filmed it)",
     r"youtube|\byt\b": "YouTube footage (uploader's copyright)",
     r"highlight": "highlight reels (usually broadcast clips)",
-    r"\bncaa\b|college\s?football\s?playoff|\bcfb\b": "NCAA/college broadcast",
+    r"\bncaa\b|college\s?football\s?playoff|\bcfb\b": NCAA_FLAG_TEXT,
     r"super\s?bowl": "Super Bowl broadcast",
     r"madden|\bfifa\b|video\s?game|gameplay": "video game footage (publisher's copyright)",
     r"screenshot|screen\s?cap|screengrab": "screen captures",
-    r"goal\s?keeper|soccer|premier\s?league|bundesliga|la\s?liga|\buefa\b": "association football (soccer), not American football; usually broadcast",
+    r"goal\s?keeper|\bgk\b|_gk\b|soccer|premier\s?league|bundesliga|la\s?liga|\buefa\b|corner|goal[\s_-]?net": "association football (soccer), not American football; usually broadcast",
 }
+# A photo or video a US-government employee took at a service-academy game is a government work
+# even though the game is an NCAA game: only the NCAA *broadcast* flag is waived for PD-USGov media.
+GOV_WAIVED = {NCAA_FLAG_TEXT}
+# Class names that say "this set is about American-football people" (after lower-casing).
+PERSON_CLASS = re.compile(r"player|ref|official|umpire|whitehat|person|people|qb|quarterback|lineman|^ol$|^dl$|^lb$|^db$|^wr$|^rb$|^te$|^c$|^s$|"
+                          r"center|skill|offen[cs]e|ofense|defen[cs]e|^\d{1,2}$|team")
+FOOTBALL_WORDS = re.compile(r"football|gridiron|nfl|ncaa|high[\s_-]?school|varsity|player")
 COURTESY = re.compile(r"courtesy|\(c\)|©|all rights reserved", re.I)
 NETWORKS = re.compile(r"\b(espn|fox sports|cbs|nbc|abc sports|nfl films|nfl network|getty|associated press|\bap\b|reuters|usa today)\b", re.I)
 
@@ -54,9 +62,32 @@ def classify_licence(text: str | None) -> str | None:
     return None
 
 
-def red_flags(*texts: str | None) -> list[str]:
+def red_flags(*texts: str | None, waive: set[str] = frozenset()) -> list[str]:
     blob = " ".join(t for t in texts if t).lower()
-    return [reason for pat, reason in RED_FLAGS.items() if re.search(pat, blob)]
+    return [reason for pat, reason in RED_FLAGS.items() if reason not in waive and re.search(pat, blob)]
+
+
+def relevance_problems(project: str, meta: dict[str, Any]) -> list[str]:
+    """
+    Why a licence-clean Universe set is still not American-football player data: off-topic search hits
+    (cockroaches, highways), class lists that are Roboflow README text (re-uploads whose classes were
+    mangled, so boxes can't be mapped), or sets where people are a minority of the boxes.
+    """
+    classes = {str(k): int(v or 0) for k, v in (meta.get("classes") or {}).items()}
+    out = []
+    if any(len(k) > 40 or "roboflow" in k.lower() or k.startswith("===") for k in classes):
+        out.append("class names are Roboflow README text (mangled re-upload): boxes cannot be mapped to people")
+        return out
+    text = " ".join([project, str(meta.get("name") or ""), *classes])
+    if not FOOTBALL_WORDS.search(text.lower()):
+        out.append("off-topic: nothing in the name or classes says football players")
+    total = sum(classes.values())
+    people = sum(v for k, v in classes.items() if PERSON_CLASS.search(k.lower().strip()) and "ball" not in k.lower())
+    if total and people / total < 0.5:
+        out.append(f"people are {people}/{total} of the labelled boxes: not a player-detection set")
+    if not total:
+        out.append("no labelled boxes listed")
+    return out
 
 
 @dataclass
@@ -107,6 +138,7 @@ def vet_roboflow(project: str, meta: dict[str, Any]) -> Decision:
         d.used_for = "none"
         return d
     flags = red_flags(project, meta.get("name"), meta.get("annotation"), meta.get("description"), " ".join(meta.get("classes") or {}))
+    flags += relevance_problems(project, meta)
     if project in MANUAL:
         ok, why = MANUAL[project]
         d.accepted = ok
@@ -151,7 +183,7 @@ def vet_commons(title: str, ext: dict[str, Any], heldout_titles: set[str] = froz
         d.reasons.append("credit says courtesy / rights reserved: not a government work")
     if NETWORKS.search(credit) or NETWORKS.search(artist):
         d.reasons.append("credit names a network or news agency")
-    flags = red_flags(title, desc)
+    flags = red_flags(title, desc, waive=GOV_WAIVED)
     if flags:
         d.reasons.extend(flags)
     d.accepted = not d.reasons
@@ -171,7 +203,7 @@ def vet_dvids(asset: dict[str, Any]) -> Decision:
         d.reasons.append("courtesy credit: not a government work")
     if NETWORKS.search(credit):
         d.reasons.append("credit names a network or news agency")
-    d.reasons.extend(red_flags(title, desc))
+    d.reasons.extend(red_flags(title, desc, waive=GOV_WAIVED))
     d.accepted = not d.reasons
     if d.accepted:
         d.reasons.append("DVIDS US-government work, no courtesy/network credit")

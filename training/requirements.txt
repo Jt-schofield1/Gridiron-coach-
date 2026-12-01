@@ -4,8 +4,8 @@ pillow           # MIT-CMU (HPND)
 scipy            # BSD-3-Clause
 imagehash==4.3.2 # BSD-2-Clause (pulls PyWavelets: MIT)
 ensemble-boxes==1.0.11  # MIT (pulls pandas BSD-3, numba BSD-2)
-supervision>=0.29       # MIT
-trackers==2.7.1  # Apache-2.0, Roboflow: ByteTrack moved here from supervision (pulls opencv-python Apache-2.0)
+supervision==0.30.0     # MIT. Last release with sv.ByteTrack that co-installs with rfdetr 1.12.1 (pydeprecate<0.10);
+                        # 0.31+ moved ByteTrack to `trackers` (Apache-2.0), whose 2.7 needs pydeprecate>=0.12.
 pytest           # MIT
 # Training adds (Kaggle kernel installs these; Kaggle images already have torch):
 #   rfdetr[train,onnx]==1.12.1   Apache-2.0 (torch BSD-3, transformers Apache-2.0, onnxruntime MIT)
