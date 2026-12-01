@@ -208,6 +208,16 @@ interface Player {
   kit: Kit
   scale: number
   qb: boolean
+  /**
+   * three's PropertyMixer only writes a bone when its blended value changed since the last frame,
+   * so procedural layers (pitch, IK, overlays) would pile up frame after frame on a paused or
+   * slow-changing pose (that was the old "folding" bug). `pure` keeps the mixer's own output,
+   * `left` what we left on the bone, so each frame starts from the clean mixed pose.
+   */
+  pure: THREE.Quaternion[]
+  left: THREE.Quaternion[]
+  pureHips: THREE.Vector3
+  leftHips: THREE.Vector3
   /** foot locks (world, yards) for planted feet; w = lock weight */
   locks: { on: boolean; p: THREE.Vector3; w: number }[]
 }
@@ -246,7 +256,26 @@ function makePlayer(sh: Shared, kit: Kit, colors: THREE.Color[], bulk: number, s
     if (/f_(index|middle|ring|pinky)0[123]/.test(b.name)) b.rotateX(0.75)
     if (/thumb0[23]/.test(b.name)) b.rotateX(0.35)
   }
-  return { root, mesh, mixer, actions, bones, boneIdx, kit, scale, qb, locks: [0, 1].map(() => ({ on: false, p: new THREE.Vector3(), w: 0 })) }
+  return { root, mesh, mixer, actions, bones, boneIdx, kit, scale, qb, locks: [0, 1].map(() => ({ on: false, p: new THREE.Vector3(), w: 0 })),
+    pure: BONE_KEYS.map(() => new THREE.Quaternion()), left: BONE_KEYS.map(() => new THREE.Quaternion(NaN, 0, 0, 1)), pureHips: new THREE.Vector3(), leftHips: new THREE.Vector3(NaN, 0, 0) }
+}
+
+// ------------------------------------------------------------------ clean mixed pose
+
+function syncMixed(P: Player) {
+  for (let k = 0; k < BONE_KEYS.length; k++) {
+    const b = P.bones[BONE_KEYS[k]].quaternion
+    if (b.equals(P.left[k])) b.copy(P.pure[k]) // the mixer didn't write: restore its output
+    else P.pure[k].copy(b) // fresh mixer output
+  }
+  const h = P.bones.hips.position
+  if (h.equals(P.leftHips)) h.copy(P.pureHips)
+  else P.pureHips.copy(h)
+}
+
+function recordLeft(P: Player) {
+  for (let k = 0; k < BONE_KEYS.length; k++) P.left[k].copy(P.bones[BONE_KEYS[k]].quaternion)
+  P.leftHips.copy(P.bones.hips.position)
 }
 
 // ------------------------------------------------------------------ feet
@@ -458,6 +487,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       setW(LOOP_CLIPS.laid, ch[CH.laid], 0)
       setW('stance_' + STANCE_IDS[ch[CH.stanceId] | 0], ch[CH.stance], 0)
       P.mixer.update(0)
+      syncMixed(P)
 
       // ---- procedural layers
       const B = P.bones
@@ -490,8 +520,8 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         if (Math.abs(pitch) > 0.002) {
           P.root.updateMatrixWorld(true)
           tmp.ax.set(1, 0, 0).applyQuaternion(P.root.quaternion) // the character's left = pitch axis
-          rotateWorld(B.spine1, tmp.q2.setFromAxisAngle(tmp.ax, -pitch * 0.6))
-          rotateWorld(B.spine2, tmp.q2.setFromAxisAngle(tmp.ax, -pitch * 0.4))
+          rotateWorld(B.spine1, tmp.q2.setFromAxisAngle(tmp.ax, pitch * 0.6))
+          rotateWorld(B.spine2, tmp.q2.setFromAxisAngle(tmp.ax, pitch * 0.4))
         }
         const yaw = ch[CH.headYaw] * DEG
         if (Math.abs(yaw) > 0.002) {
@@ -503,6 +533,7 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       }
       P.root.updateMatrixWorld(true)
       if (!ov) plantFeet(P, ch, sample, jumped, i === hidden)
+      recordLeft(P)
 
       // ---- gear rides its bones (bone.matrixWorld * boneInverse, like skinning)
       const hide = i === hidden
