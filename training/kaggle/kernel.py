@@ -121,6 +121,10 @@ def main() -> int:
     elif smoke:
         log("no CUDA: smoke run on CPU")
     else:
+        smi = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True) if __import__("shutil").which("nvidia-smi") else None
+        log(f"no CUDA: torch {torch.__version__} (built for CUDA {torch.version.cuda}), "
+            f"nvidia-smi: {(smi.stdout + smi.stderr).strip() if smi else 'not installed'}, "
+            f"KAGGLE_KERNEL_RUN_TYPE={os.environ.get('KAGGLE_KERNEL_RUN_TYPE')}")
         raise SystemExit("CUDA is not available. In the kernel settings pick Accelerator: GPU T4 (needs a phone-verified Kaggle account).")
 
     if not smoke or os.environ.get("GC_PIP") == "1":

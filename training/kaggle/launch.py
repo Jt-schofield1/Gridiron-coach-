@@ -124,7 +124,10 @@ def push(a: argparse.Namespace) -> int:
         k = Path(tmp)
         shutil.copy(HERE / "kernel.py", k / "kernel.py")
         (k / "kernel-metadata.json").write_text(fill(HERE / "kernel-metadata.template.json", user))
-        r = kaggle("kernels", "push", "-p", str(k))
+        q = kaggle("quota")  # weekly GPU hours left; an account that is not phone-verified has none
+        print("quota: " + " ".join((q.stdout + q.stderr).split())[:400])
+        # --accelerator as well as the metadata: the server otherwise may start the session without a GPU
+        r = kaggle("kernels", "push", "-p", str(k), "--accelerator", "NvidiaTeslaT4")
         out = (r.stdout + r.stderr).strip()
         print(out)
         if r.returncode or PUSH_ERRORS.search(out):
