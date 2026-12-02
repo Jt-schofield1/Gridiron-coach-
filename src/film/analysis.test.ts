@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { FieldCalibration } from './ai/homography'
+import { FieldCalibration, invertH, mulH, type H3 } from './ai/homography'
+import type { PlayField } from './ai/fieldreg'
 import type { TeamLabel, TrackHistory } from './ai/types'
-import { calibrationPlan, checkTaps, fieldPointsFor, suggest, toPlaybookPlay, toTagged, topFormationBySituation, yardName } from './analysis'
+import { calibrationPlan, checkTaps, fieldPointsFor, fieldSource, fieldStatus, suggest, toPlaybookPlay, toTagged, topFormationBySituation, yardName } from './analysis'
 import type { Calibration, FilmPlay } from './model'
 import gtRaw from './ai/testdata/synth-2plays.json?raw'
 
@@ -10,6 +11,7 @@ const gt = JSON.parse(gtRaw) as {
   height: number
   plays: { start: number; snapTime: number; end: number; formation: string; type: 'run' | 'pass'; ball: { x: number; y: number } }[]
   samples: { t: number; players: { gtId: string; team: string; field: { x: number; y: number } }[] }[]
+  fieldToImage: H3
   calibration: { fieldPts: { x: number; y: number }[]; imagePts: { x: number; y: number }[] }
 }
 
@@ -125,5 +127,43 @@ describe('tendency input', () => {
     expect(t).toHaveLength(3)
     expect(topFormationBySituation(t).get('3rd & long')).toBe('Gun Trips Rt')
     expect(topFormationBySituation(t).get('1st & long')).toBe('I Right')
+  })
+})
+
+/** An automatic fit as the engine stores it: image -> field, with y off by `dy` yards (lines alone can't number themselves). */
+function autoField(dy: number, o: Partial<PlayField> = {}): PlayField {
+  const i2f = mulH([1, 0, 0, 0, 1, dy, 0, 0, 1], invertH(gt.fieldToImage))
+  return { keys: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20].map((t) => ({ t, h: [...i2f], c: 0.95 })), confidence: 0.95, view: 'sideline', hashSpec: 'hs', ...o }
+}
+
+describe('suggestions from the automatic field fit (no setup by the coach)', () => {
+  it('reads formation, run/pass and hash; field position stays unknown until a yard line is anchored', () => {
+    const s = suggest({ ...traceFor(0), field: autoField(5) }, undefined)!
+    expect(s.formation?.name).toBe('Gun Trips Rt')
+    expect(s.playType?.type).toBe('pass')
+    expect(s.hash).toBe('R')
+    expect(s.yardLine).toBeUndefined()
+    expect(s.warnings.join(' ')).not.toMatch(/hard to read/)
+    const b = suggest({ ...traceFor(1), field: autoField(-5) }, undefined)!
+    expect(b.formation?.name).toBe('I Right')
+    expect(b.hash).toBe('M')
+  })
+
+  it('gives the yard line once the numbering is anchored', () => {
+    expect(suggest({ ...traceFor(0), field: autoField(5, { anchor: -5 }) }, undefined)!.yardLine).toBe(34)
+  })
+
+  it('prefers the coach’s adjustment, then a confident fit, then the old setup, then a weak fit (flagged)', () => {
+    const cal = calibration()
+    expect(fieldStatus({ field: autoField(0) }, undefined)).toBe('found')
+    expect(fieldStatus({ field: autoField(0, { confidence: 0.2, manual: true }) }, cal)).toBe('manual')
+    expect(fieldStatus({ field: autoField(0, { confidence: 0.4 }) }, cal)).toBe('legacy')
+    expect(fieldStatus({ field: autoField(0, { confidence: 0.4 }) }, undefined)).toBe('rough')
+    expect(fieldStatus({ field: autoField(0, { confidence: 0.1 }) }, undefined)).toBe('missing')
+    expect(fieldStatus({}, undefined)).toBe('missing')
+    expect(fieldSource({ field: autoField(0, { keys: [] }) }, undefined)).toBeNull()
+    const weak = suggest({ ...traceFor(0), field: autoField(0, { confidence: 0.4 }) }, undefined)!
+    expect(weak.warnings[0]).toMatch(/hard to read/)
+    expect(weak.formation?.name).toBe('Gun Trips Rt')
   })
 })

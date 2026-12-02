@@ -33,7 +33,7 @@ export async function pickVideoHandles(): Promise<FileSystemFileHandle[] | null>
   }
 }
 
-/** Handles from a drop, when the browser offers them; else plain Files. */
+/** Handles from a drop, when the browser offers them; else plain Files. Every file comes back: the importer explains what it can't use. */
 export async function fromDrop(dt: DataTransfer): Promise<{ handle?: FileSystemFileHandle; file: File }[]> {
   const out: { handle?: FileSystemFileHandle; file: File }[] = []
   const items = [...dt.items].filter((i) => i.kind === 'file') as DTItem[]
@@ -46,7 +46,7 @@ export async function fromDrop(dt: DataTransfer): Promise<{ handle?: FileSystemF
       out.push({ handle: fh, file: await fh.getFile() })
     } else if (p.f) out.push({ file: p.f })
   }
-  return out.filter((x) => isVideo(x.file))
+  return out
 }
 
 export const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(f.name)
