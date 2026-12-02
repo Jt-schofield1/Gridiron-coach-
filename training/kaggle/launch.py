@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Start, check and collect the detector fine-tune on Kaggle from any machine with the Kaggle CLI
-(`pip install kaggle`, credentials in ~/.kaggle/kaggle.json or KAGGLE_USERNAME + KAGGLE_KEY).
+(`pip install kaggle==2.2.5 six`: 2.2.5 imports six without declaring it; credentials in ~/.kaggle/kaggle.json or KAGGLE_USERNAME + KAGGLE_KEY).
 Everything heavy (data fetch, frames, pseudo-labels, training, held-out eval) runs in the Kaggle kernel,
 so this needs no GPU, no data and only a minute of wall time; GitHub Actions is optional.
 
@@ -51,7 +51,7 @@ def username() -> str:
 def kaggle(*args: str, check: bool = False) -> subprocess.CompletedProcess:
     exe = shutil.which("kaggle")
     if not exe:
-        raise SystemExit("the Kaggle CLI is not installed: pip install kaggle")
+        raise SystemExit("the Kaggle CLI is not installed: pip install kaggle==2.2.5 six")
     return subprocess.run([exe, *args], capture_output=True, text=True, check=check)
 
 
