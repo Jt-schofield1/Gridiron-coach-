@@ -106,7 +106,7 @@ jobs:
         if: contains(env.SOURCES, 'commons')
         run: |
           extra="--max-videos ${{ inputs.max_videos || '40' }}"
-          [ "$SMOKE" = "true" ] && extra="--per-query 25 --max-images 4 --max-videos 1 --max-video-mb 80"
+          [ "$SMOKE" = "true" ] && extra="--per-query 25 --max-images 10 --max-videos 1 --max-video-mb 80"
           python -m training.sources.commons --out /tmp/ft/commons $extra | tee /tmp/commons.log
           grep '^COMMONS' /tmp/commons.log >> "$GITHUB_STEP_SUMMARY" || true
       - name: Public-domain DVIDS (needs DVIDS_API_KEY)
@@ -131,7 +131,7 @@ jobs:
                "teacher": "${{ inputs.teacher || 'large' }}", "max_frames": int("${{ inputs.max_frames || '6000' }}"), "smoke": smoke,
                "run": "${{ github.run_id }}", "commit": "${{ github.sha }}"}
           if smoke:
-              p.update(student="nano", resolution=384, epochs=1, teacher="nano", max_frames=12, max_stills=3, max_mosaics=4,
+              p.update(student="nano", resolution=384, epochs=1, teacher="nano", max_frames=12, max_stills=10, max_mosaics=4,
                        batch_size=2, grad_accum=1, num_workers=0, early_stopping=False)
           if p["student"] == "small" and p["resolution"] == 384:
               print("note: Small at 384; the Balanced tier runs at 512")

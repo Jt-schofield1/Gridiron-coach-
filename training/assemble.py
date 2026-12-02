@@ -31,6 +31,10 @@ def assemble(parts: list[Path], out: Path, heldout: dict[str, int], min_valid: i
             if f.exists():
                 n_img, n_box = C.merge_into(dst[s], out / s, C.load(f), part / s, part.name, source=part.name)
                 print(f"{part.name}/{s}: {n_img} images, {n_box} boxes", file=sys.stderr)
+    if not dst["train"].images:
+        raise SystemExit(
+            "no training images: no CC BY set was accepted (sets stay 'pending-review' until listed in licences.MANUAL) "
+            "and no pseudo-labelled frame survived the field/track filters. Check the SET and PSEUDO lines in the log.")
     # tiny (smoke) builds may have no valid split: borrow a few train images so RF-DETR can validate
     if len(dst["valid"].images) < min_valid and len(dst["train"].images) > min_valid:
         boxes = dst["train"].boxes_by_image()

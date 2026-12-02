@@ -144,6 +144,13 @@ def test_assemble_refuses_heldout_leak(tmp_path):
         assemble.assemble([part], tmp_path / "ds", held)
 
 
+def test_assemble_refuses_empty_build(tmp_path):
+    (tmp_path / "empty" / "train").mkdir(parents=True)
+    C.Coco().write(tmp_path / "empty" / "train" / "_annotations.coco.json")
+    with pytest.raises(SystemExit, match="no training images"):
+        assemble.assemble([tmp_path / "empty"], tmp_path / "ds", {})
+
+
 def test_assemble_clean_build(tmp_path):
     held = {"eval.jpg": leakage.phash_array(textured(7))}
     part = _split(tmp_path, "part", [textured(k) for k in range(1, 6)])
