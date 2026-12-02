@@ -211,10 +211,13 @@ jobs:
           k="$KAGGLE_USERNAME/gridiron-detector-finetune"
           start=$(date +%s)
           while :; do
-            s=$(kaggle kernels status "$k" 2>&1 | tail -1); echo "$(date -u +%H:%M) $s"
+            s=$(kaggle kernels status "$k" 2>&1 | tr '\n' ' '); echo "$(date -u +%H:%M) $s"
             case "$(echo "$s" | tr 'A-Z' 'a-z')" in
-              *complete*) break ;;
-              *error*|*cancel*) echo "::error title=Kaggle kernel failed::$s"; kaggle kernels output "$k" -p /tmp/out >/dev/null 2>&1 || true; tail -80 /tmp/out/*.log 2>/dev/null; exit 1 ;;
+              *'status "complete'*|*'status "kernelworkerstatus.complete'*) break ;;
+              *error*|*cancel*|*'status "failed'*)
+                echo "::error title=Kaggle kernel failed::$s"
+                kaggle kernels logs "$k" 2>/dev/null | tail -120 || true
+                exit 1 ;;
             esac
             if [ $(( $(date +%s) - start )) -gt 20400 ]; then
               echo "::warning title=Still training::Kaggle kernel still running after 5h40; re-run this workflow with collect=true to evaluate it when it finishes."
@@ -227,7 +230,7 @@ jobs:
           kaggle kernels output "$KAGGLE_USERNAME/gridiron-detector-finetune" -p /tmp/kout
           ls -la /tmp/kout /tmp/kout/out 2>/dev/null || true
           mkdir -p /tmp/out && cp -r /tmp/kout/out/. /tmp/out/ 2>/dev/null || cp /tmp/kout/*.onnx /tmp/kout/*.json /tmp/kout/*.md /tmp/out/ 2>/dev/null || true
-          tail -60 /tmp/kout/*.log 2>/dev/null || true
+          kaggle kernels logs "$KAGGLE_USERNAME/gridiron-detector-finetune" 2>/dev/null | grep -E '^\[|PSEUDO|DATASET|FRAMES|capping|ONNX|classmap|mAP|Epoch' | tail -80 || true
           ls /tmp/out/*.onnx >/dev/null || { echo "::error title=No model::the kernel finished without an ONNX file"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: model, path: /tmp/out/, retention-days: 14 }

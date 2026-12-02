@@ -57,13 +57,29 @@ Pass), video-game capture, soccer broadcast, or someone else's Hudl/YouTube foot
 and its reasons go into `licence-manifest.json`, and every CC BY set used is credited in
 `ATTRIBUTION.md`; both ship next to the `.onnx`. Keep them with the weights wherever they are hosted.
 
-Vetted Roboflow sets: the candidate list is in `sources/roboflow_ccby.py` (`CANDIDATES`) and hand
-decisions after looking at sample frames are in `licences.py` (`MANUAL`). The latest run's
-accept/refuse list with image counts is in that run's step summary (`SET ACCEPT/REFUSE` lines) and
-in the model artifact's `licence-manifest.json`. Sets named for the NFL (`elexoft/nfl_player_roles_detection`,
-`darshana/nfl-player-detection-06af8`, ...) are refused as league footage; soccer sets are refused
-as broadcast and off-domain. The old seed `bronkscottema/football-players-zm06l` is no longer
-assumed public domain: it goes through the same API licence check as every other candidate.
+Vetted Roboflow sets. Candidates are in `sources/roboflow_ccby.py` (`CANDIDATES` plus a Universe
+search). A set passes the automatic checks only if the Roboflow API reports CC BY 4.0 (or public
+domain), it is object detection, and its name, description and classes show no red flags (NFL, All-22,
+broadcast/network names, Hudl, YouTube, highlights, NCAA, video game, soccer) and look like football
+players. **That is not enough to train on it:** it stays `pending-review` until someone has looked at
+its sample frames (`THUMB` lines in the data job log) and written a decision into `licences.MANUAL`.
+
+| Set | Images | Decision |
+| --- | ---: | --- |
+| `jonathan-kerbelis-h8vqg/high-school-football-yyjqo` | 854 | **used**: high-school press-box/sideline film, no broadcast/Hudl/YouTube marks (one scoreboard-camera inset, as in a school's own film) |
+| `checkboxllm/american-football-wo4dt` | 3727 | refused: a sample shows a video player's control bar (screen capture of a stream) |
+| `bronkscottema/football-players-zm06l` (old seed) | | refused: NFL TV broadcast graphics and a social-media watermark |
+| `americanfootballcv/american_football_detector` | | refused: CBS Sports / FOX NFL score bugs |
+| `football-player-identification/football-player-detection-jdtdh` | | refused: college broadcast with a video player bar |
+| `university-of-michigan-28vnm/sportslocationtracking_players` | | refused: NFL on CBS graphics |
+| `max-schneider-t7ycs/player-detection-e9ek8` | | refused: video game |
+| `myworkspace-dtna9/football-players-xjtd7`, `dan-fzhxf/...-gjtpl`, `football-tkegx/football1-udxft` | | refused: soccer broadcast |
+| `fh-technikum-wien-m15r2/american-football-player-detection` | | held out for evaluation (and NFL All-22) |
+
+Sets named for the NFL or NCAA, NC/SA/ND-licensed sets and off-topic search hits are refused
+automatically; the full list with reasons is in each run's `licence-manifest.json`. Sets the API
+would not export when last checked (rate limits) stay pending and are not used. To add one, look at
+its frames and add a `MANUAL` entry with the reason.
 
 | Piece | Licence |
 | --- | --- |

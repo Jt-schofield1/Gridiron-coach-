@@ -21,6 +21,10 @@ from __future__ import annotations
 
 import json
 import os
+
+# Kaggle's "GPU T4" machine has two T4s. Lightning would pick DDP across both, which re-runs this whole
+# script per GPU (pseudo-labelling twice); one GPU keeps the run simple and predictable.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 import subprocess
 import sys
 import tarfile

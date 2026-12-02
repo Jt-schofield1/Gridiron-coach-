@@ -124,6 +124,13 @@ MANUAL: dict[str, tuple[bool, str]] = {
     "myworkspace-dtna9/football-players-xjtd7": (False, "Premier League soccer broadcast"),
     "dan-fzhxf/football-players-detection-gjtpl": (False, "soccer broadcast (Bundesliga scouting feed)"),
     "football-tkegx/football1-udxft": (False, "soccer broadcast (Bundesliga scouting feed)"),
+    "checkboxllm/american-football-wo4dt": (
+        False, "club/high-school games from an elevated sideline camera, but one sample shows a video player's control bar: "
+               "screen captures of streamed video whose owner we cannot identify"),
+    "jonathan-kerbelis-h8vqg/high-school-football-yyjqo": (
+        True, "high-school press-box/sideline game film (day and night) with no broadcast, network, Hudl or YouTube marks; "
+              "one sample has a scoreboard-camera inset, as in a school's own game film. Accepted on the uploader's CC BY grant; "
+              "flip to False if its origin turns out to be another team's film"),
 }
 
 # Held-out for evaluation only: never trained on, whatever the licence.
