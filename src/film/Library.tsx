@@ -4,7 +4,8 @@ import { BarChart3, ChevronRight, Film as FilmIcon, Plus, Upload } from 'lucide-
 import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useApp } from '../app/store'
 import { db, uid } from '../data/db'
-import { topLevel, type Level } from '../data/types'
+import type { Level } from '../data/types'
+import { defaultLevel } from '../data/level'
 import { Button, Field, HashRule, Segmented, Slab, inputCls, spring } from '../ui/kit'
 import type { Go } from './FilmRoom'
 import { TYPE_LABEL, filmTitle, isTagged, isoDate, type Film, type FilmType } from './model'
@@ -176,7 +177,7 @@ function AddFilmSheet({ picked, onClose, onAdded }: { picked: Picked[]; onClose:
   const [opponent, setOpponent] = useState('')
   const [date, setDate] = useState(isoDate(picked[0].file.lastModified || Date.now()))
   const [type, setType] = useState<FilmType>('game')
-  const [level, setLevel] = useState<Level>(topLevel(levels))
+  const [level, setLevel] = useState<Level>(() => defaultLevel(levels))
   const [busy, setBusy] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
 

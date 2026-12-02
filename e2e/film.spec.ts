@@ -12,6 +12,7 @@ async function onboard(page: Page) {
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
   await page.getByPlaceholder('Eagles').fill('Hawks')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   for (let i = 0; i < 5; i++) await page.getByTestId('next').click()
   await page.getByTestId('enter').click({ timeout: 15000 })
 }
@@ -142,23 +143,72 @@ test('film room: drag and drop a video onto the library (laptop)', async ({ page
   await expect(page.getByTestId('film-title')).toHaveText(/Practice/)
 })
 
-// Opt-in (REAL_MODEL=1): the real RF-DETR Nano model from Hugging Face, run in the browser on WASM.
+test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', async ({ page }, info) => {
+  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await onboard(page)
+  await page.getByRole('link', { name: 'Film' }).first().click()
+  await page.getByTestId('film-input').setInputFiles(CLIP)
+  await page.getByTestId('save-film').click()
+  const picker = page.getByTestId('detector-picker')
+  await expect(picker.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true')
+  // iPad always gets Fast; a laptop gets Balanced only when the browser exposes a WebGPU adapter.
+  await expect(page.getByTestId('detector-tier')).toContainText(info.project.name === 'ipad' ? /Auto picks Fast on a tablet/ : /Auto picks (Fast|Balanced)/)
+  await expect(page.getByTestId('detector-cache')).toContainText('Downloads once')
+  await picker.getByRole('radio', { name: 'Accurate' }).click()
+  await expect(page.getByTestId('detector-tier')).toHaveText('RF-DETR Medium, 121 MB.')
+  if (info.project.name === 'ipad') await expect(picker.getByRole('note')).toContainText('tablet')
+  await page.waitForTimeout(700) // let the slanted pill finish sliding
+  await page.screenshot({ path: `docs/screenshots/film-room-${info.project.name}-detector-picker.png` })
+  // The choice is remembered.
+  await page.reload()
+  await expect(page.getByTestId('detector-picker').getByRole('radio', { name: 'Accurate' })).toHaveAttribute('aria-checked', 'true')
+  // Model host blocked and nothing stored: the breakdown says so and uses the basic detector.
+  await page.getByTestId('break-down').click()
+  await expect(page.getByTestId('basic-detector')).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Stop' }).click()
+})
+
+// Opt-in (REAL_MODEL=1): a real RF-DETR model from Hugging Face, run in the browser (WASM on CI
+// runners, which have no GPU). REAL_MODEL_TIER=fast|balanced|accurate picks the tier through the
+// film-room picker, exactly as a coach would.
 test('film room: breakdown with the real AI model', async ({ page }, info) => {
   test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 and network access to huggingface.co')
-  test.setTimeout(900_000)
-  const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-model-${n}.png` }) }
+  test.setTimeout(1_500_000)
+  const tier = process.env.REAL_MODEL_TIER ?? 'fast'
+  const label = { fast: 'Fast', balanced: 'Balanced', accurate: 'Accurate' }[tier]!
+  const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-model-${tier}-${n}.png` }) }
   const log: string[] = []
   page.on('console', (m) => log.push(`[${m.type()}] ${m.text()}`))
   await onboard(page)
   await addFilmAndCalibrate(page, async () => {})
+  await page.getByTestId('detector-picker').getByRole('radio', { name: label }).click()
+  await expect(page.getByTestId('detector-cache')).toContainText('Downloads once')
   const t0 = Date.now()
   await page.getByTestId('break-down').click()
   await expect(page.getByTestId('breakdown-progress')).toBeVisible()
-  await expect(page.getByTestId('review')).toBeVisible({ timeout: 840_000 })
-  console.log(`real-model breakdown took ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+  await expect(page.getByTestId('model-status')).toContainText(label)
+  await expect(page.getByTestId('review')).toBeVisible({ timeout: 1_440_000 })
   await expect(page.getByTestId('basic-detector')).toHaveCount(0)
   await expect(page.getByTestId('play-list').locator('li')).not.toHaveCount(0)
+  const analysis = await page.evaluate(() => new Promise<unknown>((resolve, reject) => {
+    const req = indexedDB.open('gridiron')
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const all = req.result.transaction('films').objectStore('films').getAll()
+      all.onsuccess = () => resolve((all.result as { analysis?: unknown }[])[0]?.analysis)
+    }
+  }))
+  console.log(`REAL_MODEL ${JSON.stringify({ tier, seconds: Math.round((Date.now() - t0) / 1000), analysis })}`)
+  expect(analysis).toMatchObject({ tier, basic: false })
   console.log('plays:', await page.getByTestId('play-list').locator('li').allInnerTexts())
   console.log(log.filter((l) => /model|onnx|webgpu|wasm|detector/i.test(l)).slice(0, 20).join('\n'))
   await shot('review')
+
+  // The model is now stored: the picker says so, and a re-run loads it from the cache with the host blocked.
+  await page.getByTestId('detector-settings').click()
+  await expect(page.getByTestId('detector-cache')).toContainText('Downloaded, works offline')
+  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.getByRole('dialog').getByRole('button', { name: 'Run again' }).click()
+  await expect(page.getByTestId('model-status')).toContainText(label)
+  await expect(page.getByTestId('basic-detector')).toHaveCount(0)
 })

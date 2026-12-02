@@ -2,14 +2,14 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronLeft, CloudOff, Mail } from 'lucide-react'
 import { useApp } from '../app/store'
-import { authErrorText, myTeams, openTeam, sendEmailLink, signInWithGoogle, type MyTeam } from '../sync/cloud'
+import { authErrorText, myTeams, openTeam, sendEmailLink, type MyTeam } from '../sync/cloud'
 import { ROLE_LABEL } from '../sync/roles'
 import { useCloud } from '../sync/state'
-import { Button, Field, HashRule, inputCls, Panel, Slab, spring } from '../ui/kit'
+import { Button, Field, inputCls, Panel, Slab, spring } from '../ui/kit'
 
 /**
- * Sign-in pages are served WITHOUT cross-origin isolation (see vercel.json): Google's sign-in popup
- * and Firebase's auth iframe don't work in an isolated page, which the rest of the app needs for
+ * Sign-in pages are served WITHOUT cross-origin isolation (see vercel.json): Firebase's auth iframe
+ * doesn't work in an isolated page, which the rest of the app needs for
  * multithreaded film AI. So moving between the two is a full page load, not a client-side route change.
  */
 export function goDoc(path: string, replace = false) {
@@ -61,17 +61,11 @@ export function ErrorLine({ children }: { children: ReactNode }) {
   return <p role="alert" className="mt-4 border-l-4 border-secondary bg-surface-2 py-2 pr-3 pl-3 font-semibold">{children}</p>
 }
 
-const GoogleG = () => (
-  <svg viewBox="0 0 24 24" className="size-5" aria-hidden>
-    <path fill="currentColor" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3ZM12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0 0 12 22Zm-5.6-8a6 6 0 0 1 0-3.9V7.5H3.1a10 10 0 0 0 0 9ZM12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5l3.3 2.6C7.2 7.8 9.4 6 12 6Z" />
-  </svg>
-)
-
-/** Email link (passwordless) or Google. `next` is where to land after an email link is opened. */
+/** Email link (passwordless) sign-in. `next` is where to land after an email link is opened. */
 export function SignInForm({ next }: { next: string }) {
   const configured = useCloud((s) => s.configured)
   const [email, setEmail] = useState('')
-  const [busy, setBusy] = useState<'email' | 'google' | null>(null)
+  const [busy, setBusy] = useState<'email' | null>(null)
   const [sent, setSent] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   if (!configured) return <NotConfigured />
@@ -80,10 +74,6 @@ export function SignInForm({ next }: { next: string }) {
     e.preventDefault()
     setErr(null); setBusy('email')
     try { await sendEmailLink(email.trim(), next); setSent(true) } catch (x) { setErr(authErrorText(x)) } finally { setBusy(null) }
-  }
-  const google = async () => {
-    setErr(null); setBusy('google')
-    try { await signInWithGoogle() } catch (x) { setErr(authErrorText(x)) } finally { setBusy(null) }
   }
 
   return (
@@ -105,10 +95,6 @@ export function SignInForm({ next }: { next: string }) {
               {busy === 'email' ? 'Sending link' : 'Email me a sign-in link'}
             </Slab>
           </form>
-          <div className="my-7 flex items-center gap-4 text-sm font-semibold text-muted"><HashRule className="flex-1" />or<HashRule className="flex-1" /></div>
-          <Button variant="line" className="w-full" onClick={google} disabled={busy !== null} data-testid="google">
-            <GoogleG />{busy === 'google' ? 'Opening Google' : 'Continue with Google'}
-          </Button>
           {err && <ErrorLine>{err}</ErrorLine>}
         </motion.div>
       )}

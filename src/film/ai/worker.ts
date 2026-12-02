@@ -12,20 +12,27 @@ export type WorkerRequest = { type: 'analyze'; id: number; src: Blob | string; d
 export type WorkerMessage =
   | { type: 'progress'; id: number; stage: string; done: number; total: number; note?: string }
   | { type: 'status'; id: number; message: string }
+  /** model download (or cache read): bytes so far of total */
+  | { type: 'download'; id: number; loaded: number; total: number }
   | { type: 'result'; id: number; result: Awaited<ReturnType<typeof analyzeVideo>> }
   | { type: 'error'; id: number; message: string }
 
+// One live model at a time: switching tiers releases the previous session (GPU/WASM memory).
 const cache = new Map<string, Detector>()
 
 async function getDetector(spec: DetectorSpec, id: number, fallback: boolean): Promise<Detector> {
   const key = JSON.stringify(spec)
   const hit = cache.get(key)
   if (hit) return hit
+  for (const [k, old] of cache) {
+    cache.delete(k)
+    await old.dispose().catch(() => {})
+  }
   let d: Detector
   if (spec.kind === 'blob') d = createBlobDetector()
   else {
     try {
-      d = await createRfDetr(spec.config, (message) => post({ type: 'status', id, message }))
+      d = await createRfDetr(spec.config, (message) => post({ type: 'status', id, message }), (loaded, total) => post({ type: 'download', id, loaded, total }))
     } catch (e) {
       if (!fallback) throw e
       post({ type: 'status', id, message: `RF-DETR unavailable (${String(e)}); using model-free blob detector` })

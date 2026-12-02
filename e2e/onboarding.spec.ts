@@ -55,6 +55,7 @@ test('playbook opens from the app with the onboarding starter plays', async ({ p
   await page.getByPlaceholder('Coach Miller').fill('Dan Kowalski')
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   for (let i = 0; i < 5; i++) await page.getByTestId('next').click()
   await page.getByTestId('enter').click({ timeout: 15000 })
   await page.getByRole('link', { name: 'Playbook' }).first().click()

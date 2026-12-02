@@ -6,6 +6,7 @@ async function onboard(page: Page) {
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
   await page.getByPlaceholder('Eagles').fill('Hawks')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   for (let i = 0; i < 5; i++) await page.getByTestId('next').click()
   await page.getByTestId('enter').click({ timeout: 15000 })
   await expect(page.getByRole('heading', { name: /Coach Kowalski/ })).toBeVisible()
@@ -67,6 +68,7 @@ test('onboarding: a reload keeps the draft and the step; finishing clears it', a
   await page.getByPlaceholder('Coach Miller').fill('Dan Kowalski')
   await page.getByTestId('next').click()
   await page.getByPlaceholder('Lincoln High School').fill('Riverside High School')
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
   await page.getByTestId('next').click()
   await page.getByRole('button', { name: 'Crimson & Gold' }).click()
 
@@ -80,4 +82,38 @@ test('onboarding: a reload keeps the draft and the step; finishing clears it', a
   await page.getByTestId('enter').click({ timeout: 15000 })
   await expect(page.getByRole('heading', { name: /Coach Kowalski/ })).toBeVisible()
   expect(await page.evaluate(() => sessionStorage.getItem('gridiron.onboarding'))).toBeNull()
+})
+
+test('levels: a middle school coach sees middle school everywhere, and dropping a level moves its players', async ({ page }, info) => {
+  await page.goto('/welcome')
+  await page.getByPlaceholder('Coach Miller').fill('Dan Kowalski')
+  await page.getByTestId('next').click()
+  await page.getByPlaceholder('Lincoln High School').fill('Riverside Middle School')
+  await page.getByPlaceholder('Eagles').fill('Hawks')
+  // Nothing is picked for the coach: no level, no going on.
+  await expect(page.getByTestId('next')).toBeDisabled()
+  await page.getByRole('button', { name: 'Middle school' }).click()
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
+  for (let i = 0; i < 4; i++) await page.getByTestId('next').click()
+  await page.getByRole('button', { name: 'Try a sample roster' }).click()
+  await page.getByTestId('next').click()
+  await page.getByTestId('enter').click({ timeout: 15000 })
+
+  // Sample grades follow the levels picked: half 7th/8th graders, half juniors/seniors.
+  await page.getByRole('link', { name: 'Roster' }).first().click()
+  await page.getByRole('radio', { name: 'Middle school' }).click()
+  await expect(page.getByRole('button', { name: /Jaylen Brooks/ })).toBeVisible()
+
+  // Turn varsity off: its players move to middle school and the screens stop offering varsity.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Varsity', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: /players? moved to Middle school/ })).toBeVisible()
+  await page.screenshot({ path: `docs/screenshots/${info.project.name}-levels-settings.png` })
+  await page.getByRole('link', { name: 'Depth' }).first().click()
+  await expect(page.getByRole('heading', { name: 'QB' })).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'Varsity' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Roster' }).first().click()
+  await expect(page.getByText('20', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Varsity', { exact: true })).toHaveCount(0)
+  await page.screenshot({ path: `docs/screenshots/${info.project.name}-levels-roster.png` })
 })

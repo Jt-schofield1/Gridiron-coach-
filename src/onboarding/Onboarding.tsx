@@ -5,6 +5,7 @@ import { cloud } from '../sync/firebase'
 import { Check, ChevronLeft, Plus, Trash2, Upload, Wand2 } from 'lucide-react'
 import { db, uid } from '../data/db'
 import { topLevel, type Level, type Player, type Staff, type StaffRole, type Team } from '../data/types'
+import { levelFor, sampleGrades } from '../data/level'
 import { useApp } from '../app/store'
 import { Button, Chip, Field, FieldProgress, Group, inputCls, Jersey, Panel, Slab, Segmented, spring, Wipe } from '../ui/kit'
 import { ColorPicker, TeamPreview } from '../ui/teamLook'
@@ -30,7 +31,7 @@ const STEPS = ['You', 'Program', 'Colors', 'Schemes', 'Staff', 'Roster', 'Build'
 const BUILD = STEPS.length - 1
 
 const BLANK: Draft = {
-  coachName: '', coachRole: 'head', school: '', mascot: '', state: '', levels: ['varsity'], colors: ['#1D4ED8', '#FFFFFF'],
+  coachName: '', coachRole: 'head', school: '', mascot: '', state: '', levels: [], colors: ['#1D4ED8', '#FFFFFF'],
   mode: 'light', offense: 'spread', defense: '43', terminology: 'words', goals: [], staff: [], rosterText: '',
 }
 
@@ -84,7 +85,7 @@ export default function Onboarding() {
       { id: uid(), name: team.coachName, role: d.coachRole, invited: false },
       ...d.staff.filter((s) => s.name.trim()).map((s) => ({ id: s.id, name: s.name.trim(), email: s.email.trim() || undefined, role: s.role, invited: !!s.email.trim() })),
     ]
-    const players: Player[] = roster.map((p) => ({ ...p, id: uid(), level: d.levels.includes(p.level) ? p.level : topLevel(d.levels) }))
+    const players: Player[] = roster.map((p) => ({ ...p, id: uid(), level: levelFor(p, d.levels, topLevel(d.levels)) }))
     const now = Date.now()
     const plays = starterPlays(d.offense, d.defense).map((p) => ({ ...p, id: uid(), createdAt: now, updatedAt: now }))
     const depth = d.levels.flatMap((lv) => autoDepth(players, lv))
@@ -189,7 +190,7 @@ function StepProgram({ d, up }: StepProps) {
           <Field label="Mascot"><input className={inputCls} value={d.mascot} onChange={(e) => up({ mascot: e.target.value })} placeholder="Eagles" /></Field>
           <Field label="State"><input className={inputCls} value={d.state} onChange={(e) => up({ state: e.target.value })} placeholder="OH" maxLength={20} /></Field>
         </div>
-        <Group label="Levels you coach" hint="Pick every level that shares this playbook.">
+        <Group label="Levels you coach" hint="Pick every level that shares this playbook. Rosters, depth charts and film stay separate per level.">
 <div className="flex flex-wrap gap-2">{LEVELS.map((l) => (
             <Chip key={l.id} on={d.levels.includes(l.id)} onClick={() => up({ levels: d.levels.includes(l.id) ? d.levels.filter((x) => x !== l.id) : [...d.levels, l.id] })}>{l.label}</Chip>
           ))}</div>
@@ -296,7 +297,7 @@ function StepRoster({ d, up, count, preview }: StepProps & { count: number; prev
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 border-2 border-ink px-4 font-semibold hover:bg-ink hover:text-bg">
             <Upload size={18} />Upload CSV<input type="file" accept=".csv,.txt,.tsv" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
           </label>
-          <Button variant="ghost" onClick={() => up({ rosterText: SAMPLE })}><Wand2 size={18} />Try a sample roster</Button>
+          <Button variant="ghost" onClick={() => up({ rosterText: sampleRoster(d.levels) })}><Wand2 size={18} />Try a sample roster</Button>
         </div>
         {count > 0 && (
           <Panel cut className="p-5" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
@@ -357,7 +358,7 @@ function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: n
   )
 }
 
-const SAMPLE = `#\tFirst\tLast\tPos\tGrade
+const SAMPLE_ROWS = `#\tFirst\tLast\tPos\tGrade
 1\tJaylen\tBrooks\tWR/CB\t12
 2\tMarcus\tHill\tQB\t11
 4\tTyler\tSmith\tRB/LB\t12
@@ -378,3 +379,9 @@ const SAMPLE = `#\tFirst\tLast\tPos\tGrade
 75\tHenry\tPerry\tOL/DT\t12
 80\tLiam\tCook\tTE/DE\t12
 88\tBen\tWatson\tWR/SS\t9`
+
+/** The sample roster, with grades that match the levels picked, so a middle school program gets 7th and 8th graders. */
+function sampleRoster(levels: Level[]): string {
+  const grades = sampleGrades(levels)
+  return SAMPLE_ROWS.split('\n').map((row, i) => i === 0 ? row : row.replace(/\t\d+$/, `\t${grades[(i - 1) % grades.length]}`)).join('\n')
+}

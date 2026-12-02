@@ -1,5 +1,8 @@
 import type * as OrtNS from 'onnxruntime-web'
+import { modelUrl, TIERS } from './models'
+import { type DownloadProgress, loadModel } from './modelStore'
 import { COCO80_CLASSMAP, COCO91_CLASSMAP, decodeDetr, IMAGENET_MEAN, IMAGENET_STD, toTensor } from './preprocess'
+import { detectTiled, type TileOptions } from './tiles'
 import type { Box, DetClass, Pixels } from './types'
 
 /**
@@ -14,6 +17,8 @@ import type { Box, DetClass, Pixels } from './types'
  */
 export interface DetectorConfig {
   modelUrl: string
+  /** exact file size from the catalogue (models.ts); checked after download, before caching */
+  expectedBytes?: number
   /** square input side; RF-DETR Nano = 384 */
   inputSize: number
   /** raw class id -> our class. 'auto' picks COCO-91 or COCO-80 from the logits width. */
@@ -25,23 +30,25 @@ export interface DetectorConfig {
   numThreads?: number
   mean?: [number, number, number]
   std?: [number, number, number]
+  /**
+   * Sliced inference for small, distant players (tiles.ts): run on overlapping tiles plus the
+   * full frame and merge. Several passes per frame, so slower; null/undefined = one pass.
+   */
+  tiles?: Partial<TileOptions> | null
 }
 
-/**
- * Baseline: RF-DETR Nano COCO (Apache-2.0) from Hugging Face. NOTE: the exact
- * file path inside the onnx-community repo was not verifiable from the build
- * container (huggingface.co was blocked by its network policy); check the repo
- * file list and adjust if needed. Self-hosting the file (R2/public/) is recommended
- * so the app works offline after first load.
- */
-export const DEFAULT_MODEL_URL = 'https://huggingface.co/onnx-community/rfdetr_nano-ONNX/resolve/main/onnx/model.onnx'
+/** Baseline: the Fast tier (RF-DETR Nano, Apache-2.0). Tiers and device selection live in models.ts. */
+export const DEFAULT_MODEL_URL = modelUrl(TIERS.fast)
 
 export const DEFAULT_DETECTOR: DetectorConfig = {
   modelUrl: DEFAULT_MODEL_URL,
-  inputSize: 384,
+  expectedBytes: TIERS.fast.bytes,
+  inputSize: TIERS.fast.inputSize,
   classMap: 'auto',
   threshold: 0.35,
   backend: 'auto',
+  mean: TIERS.fast.mean,
+  std: TIERS.fast.std,
 }
 
 export interface Detector {
@@ -60,7 +67,7 @@ async function hasWebGPU(): Promise<boolean> {
   }
 }
 
-export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress?: (msg: string) => void): Promise<Detector> {
+export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress?: (msg: string) => void, onDownload?: DownloadProgress): Promise<Detector> {
   const c: DetectorConfig = { ...DEFAULT_DETECTOR, ...cfg }
   const ort: typeof OrtNS = await import('onnxruntime-web/webgpu')
   if (c.wasmPaths) ort.env.wasm.wasmPaths = c.wasmPaths
@@ -69,10 +76,8 @@ export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress
   ort.env.wasm.numThreads = c.numThreads ?? (isolated ? Math.min(4, hc) : 1)
 
   const wantGpu = c.backend === 'webgpu' || (c.backend === 'auto' && (await hasWebGPU()))
-  onProgress?.(`downloading model ${c.modelUrl}`)
-  const res = await fetch(c.modelUrl)
-  if (!res.ok) throw new Error(`model download failed: HTTP ${res.status} ${c.modelUrl}`)
-  const bytes = new Uint8Array(await res.arrayBuffer())
+  onProgress?.(`loading model ${c.modelUrl}`)
+  const bytes = await loadModel(c.modelUrl, c.expectedBytes, onDownload)
   onProgress?.(`model ${(bytes.length / 1e6).toFixed(1)} MB; creating ${wantGpu ? 'webgpu' : 'wasm'} session`)
 
   let session: OrtNS.InferenceSession
@@ -96,21 +101,25 @@ export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress
   return {
     backend,
     async detect(px: Pixels): Promise<Box[]> {
-      toTensor(px, S, c.mean ?? IMAGENET_MEAN, c.std ?? IMAGENET_STD, buf)
-      const input = new ort.Tensor('float32', buf, [1, 3, S, S])
-      const out = await session.run({ [inName]: input })
-      const b = out[boxName]
-      const l = out[logitName]
-      const Q = b.dims[1]
-      const C = l.dims[2]
-      const map = c.classMap === 'auto' ? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP) : c.classMap
-      const boxes = decodeDetr((await b.getData()) as Float32Array, (await l.getData()) as Float32Array, Q, C, map, px.width, px.height, c.threshold)
-      b.dispose()
-      l.dispose()
-      return boxes
+      return c.tiles ? detectTiled(px, once, c.tiles) : once(px)
     },
     async dispose() {
       await session.release()
     },
+  }
+
+  async function once(px: Pixels): Promise<Box[]> {
+    toTensor(px, S, c.mean ?? IMAGENET_MEAN, c.std ?? IMAGENET_STD, buf)
+    const input = new ort.Tensor('float32', buf, [1, 3, S, S])
+    const out = await session.run({ [inName]: input })
+    const b = out[boxName]
+    const l = out[logitName]
+    const Q = b.dims[1]
+    const C = l.dims[2]
+    const map = c.classMap === 'auto' ? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP) : c.classMap
+    const boxes = decodeDetr((await b.getData()) as Float32Array, (await l.getData()) as Float32Array, Q, C, map, px.width, px.height, c.threshold)
+    b.dispose()
+    l.dispose()
+    return boxes
   }
 }
