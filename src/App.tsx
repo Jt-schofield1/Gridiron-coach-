@@ -53,5 +53,13 @@ export default function App() {
   const load = useApp((s) => s.load)
   // Know this device's cloud link before deciding where to send it; Firebase itself loads in the background.
   useEffect(() => { void bootCloud().finally(load) }, [load])
+  // Once the first screen is up, fetch the everyday screens in the background so the route
+  // transition reveals a finished page instead of a blank one (film and 3D stay on demand: they're heavy).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void import('./roster/RosterPage'); void import('./roster/DepthPage'); void import('./playbook/PlaybookPage'); void import('./settings/SettingsPage')
+    }, 1200)
+    return () => clearTimeout(t)
+  }, [])
   return <RouterProvider router={router} />
 }

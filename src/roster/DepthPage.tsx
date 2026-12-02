@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Reorder, motion, useDragControls } from 'motion/react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { defaultLevel, rememberLevel } from '../data/level'
 import { LEVELS } from '../data/labels'
 import { useNavigate } from 'react-router'
@@ -8,7 +8,7 @@ import { AlertTriangle, GripVertical, RefreshCw, Users } from 'lucide-react'
 import { db } from '../data/db'
 import { type DepthChart, type Player, type Side } from '../data/types'
 import { useApp } from '../app/store'
-import { Button, Jersey, Segmented, Slab, spring } from '../ui/kit'
+import { Button, Jersey, pageCls, Segmented, Slab, spring, titleCls, Toast, type ToastMsg } from '../ui/kit'
 import { autoDepth } from './autoDepth'
 import { useRole } from '../sync/useRole'
 import { SIDE_LABEL, writableSides } from '../sync/roles'
@@ -40,13 +40,21 @@ export default function DepthPage() {
   const byId = useMemo(() => new Map((players ?? []).map((p) => [p.id, p])), [players])
   const levelCharts = (charts ?? []).filter((c) => c.id.endsWith(`-${level}`))
   const chart = levelCharts.find((c) => c.side === side)
-  const warn = conflicts(levelCharts, byId)
+  const warn = conflicts(levelCharts, new Map([...byId].filter(([, p]) => p.level === level)))
   const { role, can } = useRole()
   const editable = can('depth', side)
   const rebuildable = writableSides(role, 'depth')
   // Devices that can't read the roster (players) get names from the synced chart itself.
-  const who = (id: string): Pick<Player, 'first' | 'last' | 'number' | 'status'> | undefined =>
-    byId.get(id) ?? (chart?.names?.[id] ? { ...chart.names[id], status: 'active' } : undefined)
+  // A player moved to another level (or removed) drops off this level's chart; the id stays so moving back restores the spot.
+  const who = (id: string): Pick<Player, 'first' | 'last' | 'number' | 'status'> | undefined => {
+    const p = byId.get(id)
+    if (p) return p.level === level ? p : undefined
+    return chart?.names?.[id] ? { ...chart.names[id], status: 'active' } : undefined
+  }
+  const [toast, setToast] = useState<ToastMsg | null>(null)
+  const clearToast = useCallback(() => setToast(null), [])
+  // Middle school and freshman teams play kids both ways as a matter of course: say so without the alarm.
+  const youth = level === 'middle' || level === 'freshman'
   const twoWay = warn.filter((w) => w.kind === 'twoway')
   const [said, setSaid] = useState('')
   // Keyboard reorder: keep focus on the grip of the player that moved once the list re-renders.
@@ -71,18 +79,47 @@ export default function DepthPage() {
     await reorder(slot, next)
     setSaid(`${p.first} ${p.last} is now ${ordinal(i + dir + 1)} at ${slot}`)
   }
-  const rebuild = async () => { await db.depth.bulkPut(autoDepth(players ?? [], level).filter((c) => rebuildable.includes(c.side))) }
+  /** One tap for the usual fix: move the hurt starter behind the first healthy backup in each slot they start. */
+  const benchFix = (id: string) => {
+    const p = byId.get(id)
+    const targets = levelCharts.filter((c) => can('depth', c.side)).flatMap((c) => c.slots.filter((s) => s.playerIds[0] === id).map((s) => {
+      const next = s.playerIds.find((x) => { const q = byId.get(x); return q && q.level === level && q.status !== 'injured' && q.status !== 'out' })
+      return next ? { c, s, next } : null
+    })).filter((x) => !!x)
+    if (!p || !targets.length) return null
+    const first = byId.get(targets[0].next)!
+    return {
+      label: targets.length === 1 ? `Start ${first.first} ${first.last}` : 'Start the backups',
+      run: async () => {
+        const before = levelCharts.filter((c) => targets.some((t) => t.c.id === c.id))
+        await db.depth.bulkPut(before.map((c) => ({ ...c, slots: c.slots.map((s) => {
+          const t = targets.find((x) => x.c.id === c.id && x.s.slot === s.slot)
+          if (!t) return s
+          const rest = s.playerIds.filter((x) => x !== id)
+          const at = rest.indexOf(t.next) + 1
+          return { ...s, playerIds: [...rest.slice(0, at), id, ...rest.slice(at)] }
+        }) })))
+        setToast({ text: `${p.first} ${p.last} moved behind ${targets.length === 1 ? `${first.first} ${first.last}` : 'the backups'}`, action: { label: 'Undo', run: () => void db.depth.bulkPut(before) } })
+      },
+    }
+  }
+  const rebuild = async () => {
+    const before = (charts ?? []).filter((c) => c.id.endsWith(`-${level}`) && rebuildable.includes(c.side))
+    await db.depth.bulkPut(autoDepth(players ?? [], level).filter((c) => rebuildable.includes(c.side)))
+    // Rebuilding throws away hand-made order, so it can always be taken back.
+    if (before.length) setToast({ text: 'Rebuilt from the roster', action: { label: 'Undo', run: () => void db.depth.bulkPut(before) } })
+  }
 
   if (!charts || !players) return null
   const levelPlayers = players.filter((p) => p.level === level)
   const listed = chart?.slots.some((s) => s.playerIds.some((id) => !!who(id))) ?? false
 
   return (
-    <div className="mx-auto max-w-6xl p-5 md:p-8">
+    <div className={pageCls}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-6xl">Depth chart</h1>
-          <p className="text-muted">{editable ? 'Drag a player by the grip, or focus it and use the arrow keys. Starters are first.' : role === 'player' ? 'Starters are first.' : `Starters are first. Only the ${SIDE_LABEL[side].toLowerCase()} staff can reorder this side.`}</p>
+          <h1 className={titleCls}>Depth chart</h1>
+          <p className="mt-2 text-muted">{editable ? 'Drag a player by the grip, or focus it and use the arrow keys. Starters are first.' : role === 'player' ? 'Starters are first.' : `Starters are first. Only the ${SIDE_LABEL[side].toLowerCase()} staff can reorder this side.`}</p>
         </div>
         {listed && rebuildable.length > 0 && <Button variant="line" onClick={rebuild}><RefreshCw size={18} />Rebuild from roster</Button>}
       </div>
@@ -91,14 +128,22 @@ export default function DepthPage() {
         {team.levels.length > 1 && <Segmented label="Level" value={level} onChange={setLevel} options={LEVELS.filter((l) => team.levels.includes(l.id)).map((l) => ({ id: l.id, label: l.label }))} />}
       </div>
       {warn.some((w) => w.kind === 'hurt') && (
-        <motion.ul initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-5 grid gap-1 border-l-8 border-ink bg-secondary p-4 text-on-secondary">
-          {warn.filter((w) => w.kind === 'hurt').map((w, i) => <li key={i} className="flex items-center gap-2 font-semibold"><AlertTriangle size={18} className="shrink-0" />{w.msg}</li>)}
+        <motion.ul initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-5 grid gap-1 border-l-8 border-primary bg-ink p-4 text-bg" data-testid="depth-hurt">
+          {warn.filter((w) => w.kind === 'hurt').map((w, i) => {
+            const fix = benchFix(w.id)
+            return (
+              <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold">
+                <AlertTriangle size={18} className="shrink-0" /><span className="min-w-0 flex-1">{w.msg}</span>
+                {fix && <button type="button" onClick={fix.run} className="min-h-11 px-2 font-bold underline underline-offset-4">{fix.label}</button>}
+              </li>
+            )
+          })}
         </motion.ul>
       )}
       {twoWay.length > 0 && (
         <details className="mt-3 border-b border-dashed border-line pb-2">
           <summary className="min-h-11 cursor-pointer py-3 leading-5 font-semibold">
-            {twoWay.length} two-way starter{twoWay.length === 1 ? '' : 's'} <span className="font-normal text-muted">(worth checking conditioning and backups)</span>
+            {twoWay.length} player{twoWay.length === 1 ? ' starts' : 's start'} both ways <span className="font-normal text-muted">{youth ? '(normal at this level; make sure each has a backup)' : '(worth checking conditioning and backups)'}</span>
           </summary>
           <ul className="mt-1 grid gap-1">{twoWay.map((w, i) => <li key={i} className="text-sm">{w.msg}</li>)}</ul>
         </details>
@@ -150,6 +195,7 @@ export default function DepthPage() {
           })}
         </div>
       )}
+      <Toast msg={toast} onDone={clearToast} testId="depth-toast" />
     </div>
   )
 }
@@ -175,7 +221,7 @@ function DepthRow({ id, p, i, slot, editable, gripRef, onKey }: {
       <Jersey n={p.number} size="sm" tone={i === 0 ? 'primary' : 'quiet'} />
       <span className={`min-w-0 flex-1 truncate ${i === 0 ? 'font-bold' : 'font-medium'}`} title={name}>{name}</span>
       <span className="shrink-0 text-xs text-muted">{ordinal(i + 1)}</span>
-      {p.status !== 'active' && <span className="shrink-0 -skew-x-12 bg-secondary px-2 py-0.5 text-xs font-bold text-on-secondary capitalize">{p.status}</span>}
+      {p.status !== 'active' && <span className="status-tag">{p.status}</span>}
     </Reorder.Item>
   )
 }
