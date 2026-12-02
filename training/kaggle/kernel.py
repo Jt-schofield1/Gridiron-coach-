@@ -4,7 +4,7 @@ Gridiron Coach detector fine-tuning: the Kaggle kernel (free T4), pushed by trai
 
 It reads a private Kaggle dataset pushed by training/kaggle/launch.py:
     params.json      student size, resolution, epochs, teacher, budgets (see DEFAULTS)
-    code.tar.gz      the repo's training/ package, scripts/detector/commons-pd.json, src/film/ai/models.ts
+    code.bundle      (tar.gz) the repo's training/ package, scripts/detector/commons-pd.json, src/film/ai/models.ts
     keys.json        optional {"ROBOFLOW_API_KEY", "DVIDS_API_KEY"}; Kaggle Secrets with those names win
     data.tar         optional, pre-fetched inputs (old flow). Without it the kernel fetches everything
                      itself (training/fetch.py; kernels have internet), which costs no Actions minutes.
@@ -68,6 +68,19 @@ def safe_extract(tar_path: Path, dest: Path) -> None:
             if m.name.startswith("/") or ".." in Path(m.name).parts:
                 raise SystemExit(f"unsafe path in {tar_path.name}: {m.name}")
         t.extractall(dest)
+
+
+def stage_code(inp: Path, dest: Path) -> Path:
+    """The training code from the dataset. It is uploaded as code.bundle (a tar.gz under a name Kaggle leaves
+    alone): Kaggle unpacks *.tar.gz / *.zip uploads, so an older code.tar.gz arrives as a folder instead."""
+    for name in ("code.bundle", "code.tar.gz"):
+        f = inp / name
+        if f.is_file():
+            safe_extract(f, dest)
+            return dest
+    for pkg in sorted(inp.rglob("training/__init__.py")):
+        return pkg.parent.parent  # already unpacked by Kaggle
+    raise SystemExit(f"training code not found in {inp}: expected code.bundle; found {sorted(x.name for x in inp.iterdir())}")
 
 
 def load_keys(inp: Path) -> None:
@@ -134,8 +147,7 @@ def main() -> int:
     work = Path(os.environ.get("GC_WORK", "/tmp/gc"))
     out = Path(os.environ.get("GC_OUT", "/kaggle/working/out"))
     out.mkdir(parents=True, exist_ok=True)
-    safe_extract(inp / "code.tar.gz", work / "code")
-    sys.path.insert(0, str(work / "code"))
+    sys.path.insert(0, str(stage_code(inp, work / "code")))
     data = work / "data"
     if (inp / "data.tar").exists():
         safe_extract(inp / "data.tar", data)

@@ -19,7 +19,7 @@ python training/kaggle/launch.py collect --out ./kaggle-out [--wait-min 600]    
 ```
 
 ```
-launch.py: private dataset (params.json, code.tar.gz, keys.json) + private GPU kernel
+launch.py: private dataset (params.json, code.bundle, keys.json) + private GPU kernel
 Kaggle kernel (kernel.py)
  fetch.py       held-out nfl-amfb + Commons eval photos -> pHash (leakage.py)
                 sources/roboflow_ccby.py  CC BY sets -> COCO

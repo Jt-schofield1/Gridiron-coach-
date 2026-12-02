@@ -9,7 +9,7 @@ so this needs no GPU, no data and only a minute of wall time; GitHub Actions is 
     python training/kaggle/launch.py status
     python training/kaggle/launch.py collect --out ./kaggle-out [--wait-min 0]
 
-push: uploads a private dataset (params.json, code.tar.gz, and keys.json when ROBOFLOW_API_KEY /
+push: uploads a private dataset (params.json, code.bundle, and keys.json when ROBOFLOW_API_KEY /
 DVIDS_API_KEY are set in the environment and --no-keys is not given; the dataset is private, or attach
 Kaggle Secrets with those names to the kernel instead) and pushes the private GPU kernel.
 status: prints the kernel status; exit 0 = complete, 3 = still running/queued, 1 = failed.
@@ -84,13 +84,13 @@ def fill(template: Path, user: str) -> str:
 
 def build_dataset(d: Path, params: dict, keys: bool, user: str) -> None:
     (d / "params.json").write_text(json.dumps(params, indent=1))
-    with tarfile.open(d / "code.tar.gz", "w:gz") as t:
+    with tarfile.open(d / "code.bundle", "w:gz") as t:
         for rel in CODE:
             t.add(REPO / rel, arcname=rel, filter=lambda ti: None if ("__pycache__" in ti.name or "/tests" in ti.name) else ti)
     present = {k: os.environ[k] for k in ("ROBOFLOW_API_KEY", "DVIDS_API_KEY") if os.environ.get(k)}
     if keys and present:
         (d / "keys.json").write_text(json.dumps(present))
-    print("dataset: params.json, code.tar.gz" + (f", keys.json ({', '.join(present)})" if keys and present else ", no keys.json"))
+    print("dataset: params.json, code.bundle" + (f", keys.json ({', '.join(present)})" if keys and present else ", no keys.json"))
     (d / "dataset-metadata.json").write_text(fill(HERE / "dataset-metadata.template.json", user))
 
 

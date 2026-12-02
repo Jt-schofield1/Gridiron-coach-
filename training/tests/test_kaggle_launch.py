@@ -14,7 +14,7 @@ def test_dataset_has_code_params_and_keys_only_when_asked(tmp_path, monkeypatch)
     monkeypatch.setenv("ROBOFLOW_API_KEY", "k")
     monkeypatch.delenv("DVIDS_API_KEY", raising=False)
     L.build_dataset(tmp_path, {"student": "nano"}, True, "someone")
-    names = tarfile.open(tmp_path / "code.tar.gz").getnames()
+    names = tarfile.open(tmp_path / "code.bundle").getnames()
     assert "training/kaggle/kernel.py" in names and "training/fetch.py" in names
     assert "scripts/detector/commons-pd.json" in names and "src/film/ai/models.ts" in names
     assert not any("/tests" in n or "__pycache__" in n for n in names)
@@ -60,3 +60,19 @@ def test_rejected_credentials_stop_the_push(monkeypatch, capsys):
     assert calls == [("kernels", "list", "--mine", "--page-size", "1")]
     out = capsys.readouterr().out
     assert "Kaggle rejected the credentials" in out and "0123abcd" not in out
+
+
+def test_stage_code_finds_bundle_or_unpacked_folder(tmp_path):
+    import importlib.util, tarfile
+    spec = importlib.util.spec_from_file_location("kk", Path(__file__).resolve().parents[1] / "kaggle" / "kernel.py")
+    kk = importlib.util.module_from_spec(spec); spec.loader.exec_module(kk)
+    src = tmp_path / "src" / "training"; src.mkdir(parents=True); (src / "__init__.py").write_text("")
+    # 1. a code.bundle file is extracted
+    inp = tmp_path / "in1"; inp.mkdir()
+    with tarfile.open(inp / "code.bundle", "w:gz") as t:
+        t.add(src, arcname="training")
+    out = kk.stage_code(inp, tmp_path / "work1")
+    assert (out / "training" / "__init__.py").exists()
+    # 2. Kaggle already unpacked an old code.tar.gz into a folder
+    inp2 = tmp_path / "in2" / "code.tar.gz" / "training"; inp2.mkdir(parents=True); (inp2 / "__init__.py").write_text("")
+    assert kk.stage_code(tmp_path / "in2", tmp_path / "work2") == tmp_path / "in2" / "code.tar.gz"
