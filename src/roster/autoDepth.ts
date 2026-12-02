@@ -52,6 +52,11 @@ export function autoDepth(players: Player[], level: string): DepthChart[] {
 
 const SLOTS: Record<DepthChart['side'], [string, string[]][]> = { O: OFF_SLOTS, D: DEF_SLOTS, ST: ST_SLOTS }
 
+/** Positions that fill a depth-chart slot (QB -> ['QB'], DE (L) -> ['DE', 'DL']); empty for a slot the app doesn't know. */
+export function slotPositions(side: DepthChart['side'], slot: string): string[] {
+  return SLOTS[side].find(([s]) => s === slot)?.[1] ?? []
+}
+
 /**
  * Put players who aren't on their level's depth chart yet at the bottom of the slot that fits them,
  * without touching anyone else's order: a new or imported player shows up right away, and the

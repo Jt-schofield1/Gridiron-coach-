@@ -56,7 +56,7 @@ await page.screenshot({ path: `${OUT}/playbook-animate${mode === 'dark' ? '-dark
 // Export sheet.
 await page.keyboard.press('Escape')
 await page.getByRole('button', { name: 'Back to playbook' }).click()
-await page.getByRole('button', { name: 'Export' }).click()
+await page.getByRole('button', { name: 'Print', exact: true }).click()
 await page.waitForTimeout(500)
 await page.screenshot({ path: `${OUT}/playbook-export-sheet.png` })
 

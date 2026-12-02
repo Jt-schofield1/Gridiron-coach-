@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { FileUp, Plus, Search, Upload, Users } from 'lucide-react'
+import { FileUp, Plus, Printer, Search, Upload, Users } from 'lucide-react'
 import { db, uid } from '../data/db'
 import type { Level, Player } from '../data/types'
 import { defaultLevel } from '../data/level'
@@ -65,10 +65,11 @@ export default function RosterPage() {
             {filtered && <span>({list.length} shown)</span>}
           </p>
         </div>
-        {all.length > 0 && editable && (
+        {all.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="line" onClick={() => setImporting(true)}><Upload size={18} />Import</Button>
-            <Slab onClick={add}><Plus size={18} />Add player</Slab>
+            <Button variant="line" onClick={() => go(`/print/roster${level !== 'all' ? `?level=${level}` : team.levels.length > 1 ? '?level=all' : ''}`)} data-testid="print-roster"><Printer size={18} />Print</Button>
+            {editable && <Button variant="line" onClick={() => setImporting(true)}><Upload size={18} />Import</Button>}
+            {editable && <Slab onClick={add}><Plus size={18} />Add player</Slab>}
           </div>
         )}
       </div>
