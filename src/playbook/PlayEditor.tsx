@@ -22,6 +22,8 @@ type Drag =
   | { type: 'handle'; pointerId: number; id: string; action: number; point: number }
   | { type: 'draw'; pointerId: number; startP: Vec; moved: boolean }
 
+/** Tailwind's xl: the width from which the details panel docks beside the field (keep in step with xl:static below). */
+const PANEL_DOCKS_AT = 1280
 const TYPES: NonNullable<Play['type']>[] = ['run', 'pass', 'rpo', 'screen', 'coverage', 'pressure', 'kick']
 const KIND_LABEL: Record<ActionKind, string> = {
   route: 'Route', block: 'Block', motion: 'Motion', run: 'Run', pass: 'Drop', handoff: 'Mesh', blitz: 'Rush', zone: 'Zone', man: 'Man',
@@ -55,7 +57,9 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
   const [draft, setDraft] = useState<Draft | null>(null)
   const [guides, setGuides] = useState<Guide[]>([])
   const [anim, setAnim] = useState<{ t: number; playing: boolean; rate: number } | null>(null)
-  const [panelOpen, setPanelOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1000)
+  // The details panel sits beside the field only when there is room for both (xl): on a portrait
+  // iPad, even the 12.9-inch one, a docked panel squeezes the field to a strip with fingertip-sized players.
+  const [panelOpen, setPanelOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= PANEL_DOCKS_AT)
   const [tab, setTab] = useState<'play' | 'player'>('play')
   const [ghost, setGhost] = useState<string>('')
   const [showKeys, setShowKeys] = useState(false)
@@ -579,7 +583,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
         <AnimatePresence initial={false}>
           {panelOpen && (
             <motion.aside key="inspector" initial={{ x: 40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 40, opacity: 0 }} transition={spring}
-              className="absolute inset-y-0 right-0 z-20 flex w-[min(340px,88vw)] flex-col border-l border-line bg-surface shadow-xl lg:static lg:shadow-none"
+              className="absolute inset-y-0 right-0 z-20 flex w-[min(340px,88vw)] flex-col border-l border-line bg-surface shadow-xl xl:static xl:shadow-none"
               aria-label="Play details">
               {readOnly ? <ReadOnlyPanel play={play} reason={readOnlyReason} /> : <>
               <div className="px-4 pt-3">
@@ -595,7 +599,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
                     ? <PlayerPanel play={play} pl={selected} selAction={sel?.action ?? null} setSelAction={(a) => setSel({ id: selected.id, action: a })}
                       commit={commit} onRemove={() => { commit((p) => removePlayer(p, selected.id)); setSel(null); setToast({ text: `Removed ${selected.pos}`, undo: true }) }}
                       onCleared={() => setToast({ text: `Cleared ${selected.pos}'s assignment`, undo: true })} />
-                    : <p className="text-sm text-muted">Tap a player on the field to edit his alignment, assignment and ball role.</p>}
+                    : <p className="text-sm text-muted">Tap a player on the field to edit their alignment, assignment and ball role.</p>}
               </div>
               </>}
             </motion.aside>
@@ -711,9 +715,9 @@ function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptio
       <Field label="Tags">
         <div className="flex flex-wrap gap-1.5">
           {play.tags.map((t) => (
-            <span key={t} className="inline-flex min-h-9 items-center gap-1 bg-primary-soft pl-3 text-sm font-semibold text-on-primary-soft">
+            <span key={t} className="inline-flex min-h-11 items-center gap-1 bg-primary-soft pl-3 text-sm font-semibold text-on-primary-soft">
               {t}
-              <button type="button" aria-label={`Remove tag ${t}`} className="grid size-9 place-items-center"
+              <button type="button" aria-label={`Remove tag ${t}`} className="grid size-11 place-items-center"
                 onClick={() => commit((p) => ({ ...p, tags: p.tags.filter((x) => x !== t) }))}><X className="size-3.5" /></button>
             </span>
           ))}
@@ -852,7 +856,7 @@ function startExplain(a: Action): string {
   if (a.kind === 'block') return `${wait} before blocking, as on a screen or a check-and-release.`
   if (a.kind === 'run' || a.kind === 'handoff') return `${wait}, a timing step so the back meets the quarterback at the mesh.`
   if (t >= 1) return `${wait}, as on a screen release or a late check-down.`
-  return `${wait}, a delayed route: he checks his block or lets a defender clear first.`
+  return `${wait}, a delayed route: the player checks a block or lets a defender clear first.`
 }
 
 const KEYS: [string, string][] = [

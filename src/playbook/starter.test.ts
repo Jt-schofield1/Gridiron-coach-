@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { Level } from '../data/types'
 import { SCHEMES, starterPlays } from './formations'
 import type { Play } from './model'
-import { alreadyHas, buildRecommended, missingRecommended, orderedIds, recommendedFor, recommendedIdsAreListed } from './starter'
+import { alreadyHas, buildRecommended, fitsProgram, libraryTier, missingRecommended, orderedIds, programTier, recommendedFor, recommendedIdsAreListed } from './starter'
+import { OFFENSE_CATALOG } from './library/offense'
+import { distinctCalls, libraryPlay } from './library/browse'
+import { allTags, shownTags } from './plays'
 
 const team = (levels: Level[], offense = 'spread', defense = '43') => ({ levels, offense, defense })
 
@@ -85,5 +88,50 @@ describe('recommended starter playbook', () => {
     const ids = orderedIds(30, 1_700_000_000_000)
     expect([...ids].sort()).toEqual(ids)
     for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  })
+})
+
+describe('library fit by level', () => {
+  it('a middle school program reaches the basic tier only; a varsity one everything', () => {
+    expect(programTier(['middle'])).toBe('basic')
+    expect(programTier(['freshman'])).toBe('jv')
+    expect(programTier(['middle', 'varsity'])).toBe('varsity')
+    expect(programTier([])).toBe('varsity')
+  })
+
+  it('tiers every library play, and the starter book always fits its own level', () => {
+    for (const e of OFFENSE_CATALOG) expect(['basic', 'jv', 'varsity']).toContain(libraryTier(e.id))
+    for (const levels of [['middle'], ['freshman'], ['jv'], ['varsity']] as Level[][]) {
+      for (const o of SCHEMES.offense) for (const d of SCHEMES.defense) {
+        for (const r of recommendedFor(team(levels, o.id, d.id))) expect(fitsProgram(r.libraryId, levels), `${levels} ${r.name}`).toBe(true)
+      }
+    }
+  })
+
+  it('keeps reads, progressions and exotic coverages out of what fits middle school', () => {
+    const ms = (id: string) => fitsProgram(id, ['middle'])
+    const fit = OFFENSE_CATALOG.filter((e) => ms(e.id)).map((e) => e.concept)
+    expect(fit).toContain('Inside Zone')
+    expect(fit).toContain('Quick')
+    for (const c of ['Zone Read', 'Speed Option', 'Mesh', 'Y-Cross', 'Dagger', 'Duo']) expect(fit).not.toContain(c)
+    const calls = distinctCalls().filter((c) => ms(c.id))
+    expect(calls.length).toBeGreaterThan(20)
+    expect(calls.length).toBeLessThan(distinctCalls().length / 4)
+    expect(calls.every((c) => ['c3s', 'c1r'].includes(c.call.coverage))).toBe(true)
+    expect(calls.some((c) => c.call.pressure === 'fire' || c.call.pressure === 'corner')).toBe(false)
+    // a varsity program fits everything
+    expect(distinctCalls().every((c) => fitsProgram(c.id, ['varsity']))).toBe(true)
+  })
+
+  it('library copies carry tags a coach can use, not bookkeeping', () => {
+    const run = libraryPlay(OFFENSE_CATALOG.find((e) => e.type === 'run')!.id)!
+    expect(run.tags).toEqual(['run'])
+    const calls = distinctCalls()
+    expect(libraryPlay(calls.find((c) => c.call.pressure === 'none')!.id)!.tags).toEqual([])
+    expect(libraryPlay(calls.find((c) => c.call.pressure === 'mike')!.id)!.tags).toEqual(['blitz'])
+    // older books still have the "library" tag: it never shows as a filter
+    const play = (tags: string[]) => ({ tags }) as Play
+    expect(allTags([play(['library', 'run']), play(['pass'])])).toEqual(['pass', 'run'])
+    expect(shownTags(['library', 'red zone'])).toEqual(['red zone'])
   })
 })
