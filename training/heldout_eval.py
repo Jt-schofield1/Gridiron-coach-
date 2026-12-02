@@ -39,6 +39,15 @@ STUDENT_TIER = {"nano": "fast", "small": "balanced", "medium": "accurate"}
 
 
 # ---------- the browser's preprocessing and decoding
+
+def _plain(o):
+    """numpy scalars (np.bool_, np.float32, ...) and arrays as plain JSON values."""
+    if hasattr(o, "tolist"):
+        return o.tolist()
+    if hasattr(o, "item"):
+        return o.item()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
 def to_tensor(rgb: np.ndarray, size: int, mean=MEAN, std=STD) -> np.ndarray:
     """preprocess.ts toTensor: half-pixel-centre bilinear resize (no antialias) to size x size, /255, normalise."""
     H, W = rgb.shape[:2]
@@ -272,11 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     fine = evaluate(a.model, images, int(size), cmap, f"fine-tuned {a.student} {size}")
     res = {"set": "nfl-amfb held-out test split", "baseline": base, "finetuned": fine,
            "beats_baseline": fine["ap50"] > base["ap50"]}
-    a.out.write_text(json.dumps(res, indent=1))
+    a.out.write_text(json.dumps(res, indent=1, default=_plain))
     md = table([base, fine], "Held-out nfl-amfb test split")
     a.out.with_suffix(".md").write_text(md + "\n")
     print(md)
-    print("COMPARE " + json.dumps({"images": base["images"], **{k: {"recall": r["app"]["recall"], "precision": r["app"]["precision"], "ap50": r["ap50"]}
+    print("COMPARE " + json.dumps(default=_plain, obj={"images": base["images"], **{k: {"recall": r["app"]["recall"], "precision": r["app"]["precision"], "ap50": r["ap50"]}
                                                                   for k, r in (("baseline", base), ("finetuned", fine))}}))
     return 0
 
