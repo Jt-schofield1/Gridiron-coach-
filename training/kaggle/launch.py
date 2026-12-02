@@ -133,8 +133,19 @@ def push(a: argparse.Namespace) -> int:
         if r.returncode or PUSH_ERRORS.search(out):
             print(f"::error title=Kaggle kernel push failed::{out[-300:]} (GPU and internet in kernels need a phone-verified Kaggle account)")
             return 1
+    show_settings(f"{user}/{KERNEL}")
     print(f"pushed {user}/{KERNEL}. Check it with: python training/kaggle/launch.py status")
     return 0
+
+
+def show_settings(k: str) -> None:
+    """What Kaggle stored for the kernel (GPU, machine, image, internet): a CPU session shows up here first."""
+    with tempfile.TemporaryDirectory() as tmp:
+        kaggle("kernels", "pull", k, "-p", tmp, "-m")
+        f = Path(tmp) / "kernel-metadata.json"
+        if f.exists():
+            m = json.loads(f.read_text())
+            print("server settings: " + json.dumps({x: m.get(x) for x in ("enable_gpu", "machine_shape", "enable_internet", "docker_image", "is_private")}))
 
 
 def git_head() -> str:
@@ -155,6 +166,7 @@ def state() -> tuple[str, str]:
 
 
 def status(_: argparse.Namespace) -> int:
+    show_settings(f"{username()}/{KERNEL}")
     st, raw = state()
     print(f"{time.strftime('%H:%M')} {raw}")
     return {"complete": 0, "running": 3}.get(st, 1)
@@ -162,6 +174,7 @@ def status(_: argparse.Namespace) -> int:
 
 def collect(a: argparse.Namespace) -> int:
     k = f"{username()}/{KERNEL}"
+    show_settings(k)
     deadline = time.time() + a.wait_min * 60
     while True:
         st, raw = state()
