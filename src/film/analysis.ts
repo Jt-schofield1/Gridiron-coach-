@@ -3,7 +3,8 @@
  * Pure functions: no React, no Dexie. Tested in analysis.test.ts.
  */
 import type { Play } from '../playbook/model'
-import { FieldCalibration, HASH_FROM_CENTER, landmark, toPlayCoords, type Landmark } from './ai/homography'
+import { fieldAt, type PlayField } from './ai/fieldreg'
+import { FieldCalibration, HASH_FROM_CENTER, landmark, toPlayCoords, type H3, type Landmark } from './ai/homography'
 import { toFieldTracks, type AnalysisResult, type SegmentResult } from './ai/pipeline'
 import { reconstructPlay } from './ai/reconstruct'
 import { bucketOf, type TaggedPlay } from './ai/tendencies'
@@ -106,19 +107,50 @@ export function playsFromAnalysis(filmId: string, r: AnalysisResult, now = Date.
     index,
     segment: s.segment,
     trace: { frameSize: s.frameSize, teams: s.teams.labels, histories: s.histories },
+    field: s.field,
     tags: {},
     drawings: [],
     updatedAt: now,
   }))
 }
 
+/** Automatic fits at or above this confidence are trusted without a word to the coach. */
+export const FIELD_OK = 0.5
+/** Below this, an automatic fit isn't used at all. */
+export const FIELD_MIN = 0.3
+
+export type FieldSource = { kind: 'auto' | 'manual'; field: PlayField; weak: boolean } | { kind: 'legacy'; cal: Calibration } | null
+
 /**
- * Engine suggestion for one play. Needs a calibration (field map); without
- * one there is nothing to measure formations against.
+ * Which field map a play uses: the coach's own adjustment, else a confident
+ * automatic fit, else the film's old four-tap setup, else a weak automatic fit
+ * (with a warning), else none.
  */
-export function suggest(play: Pick<FilmPlay, 'segment' | 'trace'>, cal: Calibration | undefined, playbook: Pick<Play, 'id' | 'formation' | 'side' | 'players' | 'tags'>[] = []): Suggestion | undefined {
-  if (!cal || !play.trace || !play.trace.histories.length) return undefined
-  const fc = toFieldCalibration(cal, play.trace.frameSize)
+export function fieldSource(play: Pick<FilmPlay, 'field'>, cal: Calibration | undefined): FieldSource {
+  const f = play.field
+  if (f?.manual && f.keys.length) return { kind: 'manual', field: f, weak: false }
+  if (f && f.confidence >= FIELD_OK && f.keys.length) return { kind: 'auto', field: f, weak: false }
+  if (cal) return { kind: 'legacy', cal }
+  if (f && f.confidence >= FIELD_MIN && f.keys.length) return { kind: 'auto', field: f, weak: true }
+  return null
+}
+
+/** Field status of a play, for the coach. */
+export function fieldStatus(play: Pick<FilmPlay, 'field'>, cal: Calibration | undefined): 'manual' | 'found' | 'rough' | 'legacy' | 'missing' {
+  const s = fieldSource(play, cal)
+  if (!s) return 'missing'
+  if (s.kind === 'legacy') return 'legacy'
+  if (s.kind === 'manual') return 'manual'
+  return s.weak ? 'rough' : 'found'
+}
+
+/**
+ * Engine suggestion for one play. Needs a field map (automatic or the coach's);
+ * without one there is nothing to measure formations against.
+ */
+export function suggest(play: Pick<FilmPlay, 'segment' | 'trace' | 'field'>, cal: Calibration | undefined, playbook: Pick<Play, 'id' | 'formation' | 'side' | 'players' | 'tags'>[] = []): Suggestion | undefined {
+  const src = fieldSource(play, cal)
+  if (!src || !play.trace || !play.trace.histories.length) return undefined
   const seg: SegmentResult = {
     segment: play.segment,
     frames: [],
@@ -126,8 +158,22 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace'>, cal: Calibrat
     teams: { labels: play.trace.teams, centers: [], separation: 0 },
     frameSize: play.trace.frameSize,
   }
+  // Absolute field position needs to know which yard line is which: the old taps did, a coach anchor does.
+  let anchor: number | null = null
+  let hashSpec: Calibration['hashSpec'] = 'hs'
+  let mapper: FieldCalibration | ((t: number) => H3 | null)
+  if (src.kind === 'legacy') {
+    mapper = toFieldCalibration(src.cal, play.trace.frameSize)
+    anchor = 0
+    hashSpec = src.cal.hashSpec
+  } else {
+    const f = src.field
+    mapper = (t: number) => fieldAt(f, t)
+    anchor = f.anchor ?? null
+    hashSpec = f.hashSpec
+  }
   try {
-    const tracks = toFieldTracks(seg, fc)
+    const tracks = toFieldTracks(seg, mapper)
     const rec = reconstructPlay(tracks, {
       snapTime: play.segment.snapTime,
       endTime: play.segment.end,
@@ -147,18 +193,19 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace'>, cal: Calibrat
       })),
       play.segment.snapTime,
     )
+    const warnings = src.kind === 'auto' && src.weak ? ['the field lines were hard to read on this play, so check hash and formation', ...rec.warnings] : rec.warnings
     return {
       formation: f ? { name: f.name, confidence: f.confidence, fit: f.fit } : undefined,
       alternatives: rec.formations.slice(1, 4).map((m) => ({ name: m.name, confidence: m.confidence })),
       front: d ? { name: d.name, confidence: d.confidence } : undefined,
       playType: { type: rec.runPass.type, confidence: rec.runPass.confidence },
-      hash: hashFromBall(rec.ball.x, rec.attack, HASH_FROM_CENTER[cal.hashSpec]),
-      yardLine: yardLineFromBall(rec.ball.y, rec.attack),
+      hash: hashFromBall(rec.ball.x, rec.attack, HASH_FROM_CENTER[hashSpec]),
+      yardLine: anchor === null ? undefined : yardLineFromBall(rec.ball.y + anchor, rec.attack),
       personnel: align.personnel,
       strength: align.strength,
       backfield: align.backfield,
       motion: motion ?? undefined,
-      warnings: rec.warnings,
+      warnings,
       play: rec.offense,
     }
   } catch (e) {

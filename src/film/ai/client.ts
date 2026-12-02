@@ -42,12 +42,26 @@ export class FilmAI {
         else if (m.type === 'status') call.onStatus?.(m.message)
         else if (m.type === 'download') call.onDownload?.(m.loaded, m.total)
         else {
-          w.removeEventListener('message', onMsg)
+          done()
           if (m.type === 'result') resolve(m.result)
           else reject(new Error(m.message))
         }
       }
+      // A worker that dies (out of memory on a long game, a crash in the decoder) must not hang the queue.
+      const onErr = (ev: ErrorEvent | MessageEvent) => {
+        done()
+        this.worker?.terminate()
+        this.worker = null
+        reject(new Error(ev instanceof ErrorEvent && ev.message ? `analysis worker stopped: ${ev.message}` : 'analysis worker stopped (out of memory?)'))
+      }
+      const done = () => {
+        w.removeEventListener('message', onMsg)
+        w.removeEventListener('error', onErr)
+        w.removeEventListener('messageerror', onErr)
+      }
       w.addEventListener('message', onMsg)
+      w.addEventListener('error', onErr)
+      w.addEventListener('messageerror', onErr)
       const req: WorkerRequest = { type: 'analyze', id, src: call.src, detector: call.detector, options: call.options }
       w.postMessage(req)
     })
