@@ -3,7 +3,9 @@
  *  - the QB's progression: numbered badges over his reads; the one he is looking at is lit, a covered read is
  *    struck through, the one he throws to is marked; a sight line runs from his eyes to the current read;
  *  - option plays: the read key (the man left unblocked) is tagged, with what he did and what the QB did;
- *  - coverage: every defender's job (rule-card role), and dashed lines from man defenders to their man.
+ *  - coverage: every defender's job (rule-card role), dashed lines from man defenders to their man, and the
+ *    area each zone defender owns shaded on the turf (deep zones and underneath zones in two tints);
+ *  - the pre-snap read: the safety shell (0 / 1 / 2 high) and the box count against the blockers.
  * Positions follow the players every frame; states follow the playback time.
  */
 import { Html, Line } from '@react-three/drei'
@@ -12,6 +14,7 @@ import { useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { useScene } from './context'
 import { samplePlayer, type SimResult } from './sim'
+import type { ZoneRule } from '../playbook/model'
 
 const S = { x: 0, y: 0, heading: 0, speed: 0, phase: 0, flags: 0 }
 const HEAD = 2.55 // badge height above the turf (yd)
@@ -31,9 +34,38 @@ export function progressionOf(sim: SimResult) {
   return { order, looks, qb, thrownTo: thrown?.b ?? -1, thrownT: thrown?.t ?? Infinity }
 }
 
+/**
+ * The pre-snap read, from where everybody lines up:
+ *  - shell: safeties 9.5+ yards deep between the numbers (0-high = no deep help, 1-high = middle closed, 2-high = middle open);
+ *  - box: defenders within 7 yards of the ball and 2.5 yards outside the last man attached to the line, against
+ *    the offense's blockers there (the line, attached ends and backs, minus the ball carrier).
+ */
+export function presnapRead(sim: SimResult) {
+  const O = sim.players.filter((p) => p.team === 'O'), D = sim.players.filter((p) => p.team === 'D')
+  const c = O.find((p) => p.pos === 'C') ?? O.find((p) => p.pos === 'QB')
+  const bx = c?.start.x ?? 0
+  const attached = O.filter((p) => p.pos !== 'QB' && Math.abs(p.start.x - bx) <= 9 && p.start.y > -2.2 && p.start.y < 0)
+  const edge = attached.reduce((m, p) => Math.max(m, Math.abs(p.start.x - bx)), 4.4)
+  const half = Math.min(edge, 8) + 2.5
+  const deep = D.filter((p) => p.start.y >= 9.5 && Math.abs(p.start.x - bx) < 15).length
+  const box = D.filter((p) => Math.abs(p.start.x - bx) <= half && p.start.y <= 7).length
+  const inBox = O.filter((p) => p.pos !== 'QB' && Math.abs(p.start.x - bx) <= half)
+  const backs = inBox.filter((p) => p.start.y < -2.2).length
+  const blockers = inBox.length - (backs > 0 ? 1 : 0)
+  const shell = deep === 0 ? '0-high: no deep help, expect pressure' : deep === 1 ? '1-high: middle of the field closed (Cover 1 / Cover 3 look)' : '2-high: middle of the field open (Cover 2 / Quarters / 2-Man look)'
+  const count = box > blockers ? `${box} in the box vs ${blockers} blockers: they can outnumber the run, look to throw`
+    : box < blockers ? `${box} in the box vs ${blockers} blockers: light box, numbers favor the run`
+      : `${box} in the box vs ${blockers} blockers: even numbers, the run is a fair fight`
+  return { deep, box, blockers, lines: [`Pre-snap: ${shell}`, count] }
+}
+
 /** Plain-words caption of the reads up to time t (shown under the field). */
 export function readCaption(sim: SimResult, t: number): string[] {
   const out: string[] = []
+  // before the snap (and on plays with nothing else to read) the caption is the pre-snap read
+  const hasReads = sim.events.some((e) => e.kind === 'read') || (sim.key >= 0 && !!sim.option)
+  if (t < 0.4 || !hasReads) out.push(...presnapRead(sim).lines)
+  if (t < 0.4) return out
   const { looks, thrownTo, thrownT } = progressionOf(sim)
   const name = (i: number) => `${sim.players[i].id} (#${sim.players[i].number})`
   for (const l of looks) {
@@ -93,6 +125,45 @@ function Tether({ a, b, color, dashed, h0 = 0.08, h1 = 0.08 }: { a: number; b: n
   return <Line ref={ref as never} points={pts} color={color} lineWidth={2.5} dashed={dashed} dashSize={0.6} gapSize={0.4} transparent opacity={0.9} depthWrite={false} renderOrder={4} />
 }
 
+/** how far a zone reaches around its landmark (yd): half-width, half-depth, and how much deeper than the landmark it sits */
+const ZONE_SIZE: Record<ZoneRule, [number, number, number]> = {
+  deep3: [8.5, 8, 4], deepMid: [8.5, 8, 4], half: [12.5, 8, 4], quarter: [6.5, 8, 4], quarterSafety: [6.5, 8, 4], tampa: [5, 7, 2],
+  curlFlat: [6, 4.5, -1], hookCurl: [4.5, 4, 0], hole: [4.5, 4, 0], robber: [5, 4, 0], flat: [5.5, 3.5, 0],
+}
+const DEEP = new Set<ZoneRule>(['deep3', 'deepMid', 'half', 'quarter', 'quarterSafety', 'tampa'])
+const disc = new THREE.CircleGeometry(1, 48)
+const ring = new THREE.RingGeometry(0.97, 1, 64)
+
+/** The zone areas, shaded on the turf: deep zones in one tint, underneath zones in another. */
+export function zonesOf(sim: SimResult) {
+  const out: { i: number; x: number; y: number; rx: number; ry: number; deep: boolean }[] = []
+  sim.players.forEach((p, i) => {
+    if (p.team !== 'D') return
+    const z = p.actions.find((a) => a.kind === 'zone')
+    const at = z?.path[z.path.length - 1]
+    if (!at) return
+    const rule = p.rule?.job.kind === 'zone' ? p.rule.job.zone : undefined
+    const [rx, ry, dy] = rule ? ZONE_SIZE[rule] : [5, 4, 0]
+    out.push({ i, x: at.x, y: at.y + dy, rx, ry, deep: rule ? DEEP.has(rule) : at.y > 12 })
+  })
+  return out
+}
+
+function Zones() {
+  const { sim } = useScene()
+  const zones = useMemo(() => zonesOf(sim), [sim])
+  return (
+    <group>
+      {zones.map((z) => (
+        <group key={z.i} position={[z.x, 0.03, -z.y]} rotation={[-Math.PI / 2, 0, 0]} scale={[z.rx, z.ry, 1]} renderOrder={2}>
+          <mesh geometry={disc}><meshBasicMaterial color={z.deep ? '#5ab0ff' : '#ffc94d'} transparent opacity={0.2} depthWrite={false} /></mesh>
+          <mesh geometry={ring}><meshBasicMaterial color={z.deep ? '#5ab0ff' : '#ffc94d'} transparent opacity={0.75} depthWrite={false} /></mesh>
+        </group>
+      ))}
+    </group>
+  )
+}
+
 export function ReadsLayer({ t, reads, coverage }: { t: number; reads: boolean; coverage: boolean }) {
   const { sim } = useScene()
   const prog = useMemo(() => progressionOf(sim), [sim])
@@ -117,6 +188,7 @@ export function ReadsLayer({ t, reads, coverage }: { t: number; reads: boolean; 
         </Badge>
       )}
       {coverage && sim.players.map((p, i) => (p.team === 'D' && p.rule?.role ? <Badge key={`c${i}`} i={i} tone="quiet">{p.rule.role}</Badge> : null))}
+      {coverage && <Zones />}
       {coverage && sim.man.map((m) => <Tether key={`m${m.d}`} a={m.d} b={m.r} color="#d6a8ff" dashed />)}
     </group>
   )

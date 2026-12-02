@@ -142,3 +142,14 @@ describe('the QB reads the defense (progression)', () => {
     expect(pass.t).toBeCloseTo(bp.t, 1)
   })
 })
+
+describe('long runs finish', () => {
+  it('a runner in the open is not stopped by the clock: every library play vs every coverage ends in a tackle, score, incompletion or out of bounds', () => {
+    const left: string[] = []
+    for (const e of OFFENSE_CATALOG) for (const c of ['c0', 'c1r', 'c2', 'c3s', 'c4', 'c2m']) {
+      const sim = run(offenseById(e.id)!, c, false)
+      if (sim.result.kind === 'time') left.push(`${e.id} ${c}`)
+    }
+    expect(left).toEqual([])
+  }, 300_000)
+})

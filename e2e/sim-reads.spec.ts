@@ -40,4 +40,17 @@ test('reads: the progression against Cover 3, an option key, and the coverage lo
   await expect(page.getByText('Robber', { exact: true })).toBeVisible()
   await expect(page.getByText(/^Man #1/).first()).toBeVisible()
   await shot('3-coverage')
+
+  // Cover 3 vs Cover 2 before the snap: the shell in words, the zones shaded on the turf
+  await open(page, 'off:gun-doubles:Curl-Flat:R', '43-over:c3s:none', 'all22')
+  await page.getByRole('button', { name: 'Coverage' }).click()
+  await at(page, -0.3)
+  await expect(page.getByText(/^Pre-snap: 1-high/)).toBeVisible()
+  await expect(page.getByText(/in the box vs \d+ blockers/)).toBeVisible()
+  await shot('4-zones-cover3')
+  await open(page, 'off:gun-doubles:Curl-Flat:R', '43-over:c2:none', 'all22')
+  await page.getByRole('button', { name: 'Coverage' }).click()
+  await at(page, -0.3)
+  await expect(page.getByText(/^Pre-snap: 2-high/)).toBeVisible()
+  await shot('5-zones-cover2')
 })

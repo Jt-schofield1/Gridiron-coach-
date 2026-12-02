@@ -399,7 +399,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
 
   const firstT = Math.min(0, ...agents.map((a) => a.queue[0]?.t0 ?? 0))
   const tStart = Math.round((Math.min(-1.2, firstT - 0.8)) / DT) * DT
-  const maxFrames = Math.ceil((maxTime - tStart + 2.5) / DT) + 1
+  // a carrier in the open keeps running past maxTime (to the end zone or the tackle), up to hardTime
+  const hardTime = maxTime + 8
+  const maxFrames = Math.ceil((hardTime - tStart + 2.5) / DT) + 1
   const framesBuf = new Float32Array(maxFrames * n * STRIDE)
   const ballBuf = new Float32Array(maxFrames * BALL_STRIDE)
   const events: SimEvent[] = []
@@ -1400,7 +1402,8 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
           whistle = t; tail = 2.2
         }
       }
-      if (t >= maxTime && whistle === Infinity) { whistle = t; tail = 0.5; events.push({ t, kind: 'end' }) }
+      const running = car >= 0 && len(agents[car].v) > 2.5
+      if (whistle === Infinity && ((t >= maxTime && !running) || t >= hardTime)) { whistle = t; tail = 0.5; events.push({ t, kind: 'end' }) }
       if (t >= whistle) {
         for (const a of agents) { a.mode = 'done'; if (a.engaged >= 0) a.engaged = -1 }
       }
