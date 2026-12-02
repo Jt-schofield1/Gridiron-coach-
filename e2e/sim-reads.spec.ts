@@ -22,13 +22,14 @@ test('reads: the progression against Cover 3, an option key, and the coverage lo
   await at(page, 2.6)
   await expect(page.getByText(/Read 1: .* - covered/)).toBeVisible()
   await expect(page.getByText(/Read 2: .* - open, throw it/)).toBeVisible()
-  await expect(page.getByText('2 ✓', { exact: true })).toBeVisible()
+  // field badges are drawn by the 3D frame loop: give a software-rendered CI runner time to paint them
+  await expect(page.getByText('2 ✓', { exact: true })).toBeVisible({ timeout: 20_000 })
   await shot('1-progression')
 
   // zone read: the unblocked end is tagged, and what he did decides it
   await open(page, 'off:gun-trips-rt:Zone Read:L', '43-over:c3s:none')
   await at(page, -0.4)
-  await expect(page.getByText('READ KEY', { exact: true })).toBeVisible()
+  await expect(page.getByText('READ KEY', { exact: true })).toBeVisible({ timeout: 20_000 })
   await at(page, 1.2)
   await expect(page.getByText(/He (stays home|takes the back)/)).toBeVisible()
   await shot('2-option-key')
@@ -37,8 +38,8 @@ test('reads: the progression against Cover 3, an option key, and the coverage lo
   await open(page, 'off:gun-doubles:Smash:R', '43-over:c1r:none', 'all22')
   await page.getByRole('button', { name: 'Coverage' }).click()
   await at(page, -0.3)
-  await expect(page.getByText('Robber', { exact: true })).toBeVisible()
-  await expect(page.getByText(/^Man #1/).first()).toBeVisible()
+  await expect(page.getByText('Robber', { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText(/^Man #1/).first()).toBeVisible({ timeout: 20_000 })
   await shot('3-coverage')
 
   // Cover 3 vs Cover 2 before the snap: the shell in words, the zones shaded on the turf
