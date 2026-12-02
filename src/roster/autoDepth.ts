@@ -49,3 +49,38 @@ export function autoDepth(players: Player[], level: string): DepthChart[] {
     { id: `ST-${level}`, name: `Special teams · ${level}`, side: 'ST', slots: fill(pool, ST_SLOTS) },
   ]
 }
+
+const SLOTS: Record<DepthChart['side'], [string, string[]][]> = { O: OFF_SLOTS, D: DEF_SLOTS, ST: ST_SLOTS }
+
+/**
+ * Put players who aren't on their level's depth chart yet at the bottom of the slot that fits them,
+ * without touching anyone else's order: a new or imported player shows up right away, and the
+ * coach's hand-made order stays. One slot per side, picked by the earliest position they list.
+ * Returns only the charts that changed.
+ */
+export function placeNewPlayers(charts: DepthChart[], players: Player[]): DepthChart[] {
+  const changed: DepthChart[] = []
+  for (const chart of charts) {
+    const level = chart.id.slice(chart.id.indexOf('-') + 1)
+    const listed = new Set(chart.slots.flatMap((s) => s.playerIds))
+    const fresh = players.filter((p) => p.level === level && !listed.has(p.id))
+    if (!fresh.length) continue
+    const slots = chart.slots.map((s) => ({ ...s, playerIds: [...s.playerIds] }))
+    let touched = false
+    for (const p of fresh) {
+      let best: { slot: string; idx: number; depth: number } | null = null
+      for (const [slot, wants] of SLOTS[chart.side]) {
+        const idx = p.positions.findIndex((pos) => wants.includes(pos) || pos === slot)
+        const target = slots.find((s) => s.slot === slot)
+        if (idx < 0 || !target) continue
+        // earliest listed position wins; among equals, the slot with the fewest players
+        if (!best || idx < best.idx || (idx === best.idx && target.playerIds.length < best.depth)) best = { slot, idx, depth: target.playerIds.length }
+      }
+      if (!best) continue
+      slots.find((s) => s.slot === best.slot)!.playerIds.push(p.id)
+      touched = true
+    }
+    if (touched) changed.push({ ...chart, slots })
+  }
+  return changed
+}

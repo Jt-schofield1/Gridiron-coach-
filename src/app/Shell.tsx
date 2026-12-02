@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { motion, useReducedMotion } from 'motion/react'
 import { Box, ClipboardList, Cloud, CloudOff, Film, Home, LayoutGrid, RefreshCw, Settings, ShieldCheck, Users, type LucideIcon } from 'lucide-react'
 import { useApp } from './store'
 import { SlantPill } from '../ui/kit'
@@ -59,6 +61,43 @@ function RouteTitle() {
   return null
 }
 
+const EASE = [0.7, 0, 0.2, 1] as const
+
+/**
+ * The one route transition: a broadcast stinger. A team-color slab sweeps across the content column
+ * and the new screen is revealed behind its slanted edge, the same cut the onboarding steps use.
+ * The first screen after a load (or after onboarding's own wipe) appears without it.
+ * Reduced motion: a 120ms crossfade. Each new section starts scrolled to the top.
+ */
+function Stage({ section, children }: { section: string; children: ReactNode }) {
+  const reduce = useReducedMotion()
+  const main = useRef<HTMLElement>(null)
+  const [start] = useState(section)
+  const [play, setPlay] = useState(false)
+  if (!play && section !== start) setPlay(true) // from the first move on, every change plays (derived-state pattern)
+  useEffect(() => { main.current?.scrollTo({ top: 0 }) }, [section])
+  return (
+    <div className="relative h-full min-w-0 flex-1">
+      <main ref={main} className="h-full overflow-y-auto pb-24 md:pb-0">
+        <motion.div key={section} className="h-full"
+          initial={!play ? false : reduce ? { opacity: 0 } : { clipPath: 'polygon(0 0, 0 0, -14% 100%, -14% 100%)' }}
+          animate={reduce ? { opacity: 1, transition: { duration: 0.12 } } : { clipPath: 'polygon(0 0, 114% 0, 100% 100%, -14% 100%)', transitionEnd: { clipPath: 'none' } }}
+          transition={{ duration: 0.5, ease: EASE }}>
+          {children}
+        </motion.div>
+      </main>
+      {play && !reduce && (
+        <div key={section} aria-hidden className="pointer-events-none absolute inset-0 z-30 overflow-hidden">
+          <motion.div className="absolute inset-y-0 left-0 w-full" initial={{ x: '-100%' }} animate={{ x: '12%' }} transition={{ duration: 0.5, ease: EASE }}>
+            <span className="absolute inset-y-[-10%] -right-6 w-7 -skew-x-12 bg-primary" />
+            <span className="absolute inset-y-[-10%] right-2.5 w-1.5 -skew-x-12 bg-secondary" />
+          </motion.div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** One nav entry: a 76px rail tile (icon over a short label) below lg, a full row from lg up. */
 function SideLink({ item, on }: { item: Item; on: boolean }) {
   const { to, label, short, icon: Icon } = item
@@ -77,8 +116,11 @@ export default function Shell() {
   const { role, linked } = useRole()
   const nav = NAV.filter((n) => !n.needs || canRead(role, n.needs))
   const loc = useLocation()
+  // The section is the first path segment: moving between screens plays the stinger, ?play= and the like don't.
+  const section = '/' + (loc.pathname.split('/')[1] ?? '')
   const active = (to: string) => (to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(to))
-  const initials = team.school.trim().split(/\s+/).filter((w) => !/^(high|school|middle|academy)$/i.test(w)).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'GC'
+  // "Jefferson Middle School" -> JM, "Lincoln High School" -> LH, "St. Mary's Academy" -> SM.
+  const initials = team.school.trim().split(/\s+/).filter((w) => !/^(school|academy|the|of)$/i.test(w)).map((w) => w.replace(/[^\p{L}\p{N}]/gu, '')[0] ?? '').join('').slice(0, 2).toUpperCase() || 'GC'
   return (
     <div className="flex h-full">
       <RouteTitle />
@@ -105,7 +147,7 @@ export default function Shell() {
           <SideLink item={SETTINGS} on={active(SETTINGS.to)} />
         </div>
       </nav>
-      <main className="h-full min-w-0 flex-1 overflow-y-auto pb-24 md:pb-0"><Outlet /></main>
+      <Stage section={section}><Outlet /></Stage>
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-primary bg-surface px-1 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] md:hidden" aria-label="Main">
         {[...nav, SETTINGS].map(({ to, short, icon: Icon }) => (
           <NavLink key={to} to={to} end={to === '/'} className={`relative flex min-h-12 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[11px] font-semibold ${active(to) ? 'text-on-primary' : 'text-muted'} ${ring}`}>

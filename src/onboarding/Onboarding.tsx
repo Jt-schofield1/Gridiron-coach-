@@ -183,7 +183,7 @@ function StepYou({ d, up }: StepProps) {
 function StepProgram({ d, up }: StepProps) {
   return (
     <div>
-      <H title="Your program" sub="One playbook and terminology from middle school to varsity, with each level's roster kept separate." />
+      <H title="Your program" sub="Coach one level or several. Every level shares your playbook and keeps its own roster and depth chart." />
       <div className="grid max-w-xl gap-5">
         <Field label="School"><input className={inputCls} value={d.school} onChange={(e) => up({ school: e.target.value })} placeholder="Lincoln High School" /></Field>
         <div className="grid grid-cols-2 gap-4">
@@ -291,7 +291,7 @@ function StepRoster({ d, up, count, preview }: StepProps & { count: number; prev
     <div>
       <H title="Your roster" sub="Paste straight from Excel, Google Sheets or a Hudl export. We figure out the columns and build your depth chart from it." />
       <div className="grid max-w-2xl gap-3">
-        <textarea aria-label="Roster" className={`${inputCls} min-h-44 py-3 font-mono text-sm`} value={d.rosterText} onChange={(e) => up({ rosterText: e.target.value })}
+        <textarea aria-label="Roster" className={`${inputCls} min-h-44 py-3 text-base [tab-size:14]`} value={d.rosterText} onChange={(e) => up({ rosterText: e.target.value })}
           placeholder={'#\tFirst\tLast\tPos\tGrade\n7\tMarcus\tHill\tQB/S\t11\n55\tDre\tJones\tOL\t12'} />
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 border-2 border-ink px-4 font-semibold hover:bg-ink hover:text-bg">
