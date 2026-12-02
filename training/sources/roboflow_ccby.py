@@ -73,7 +73,7 @@ SEARCH_TERMS = ["american football players", "american football", "football play
 API = "https://api.roboflow.com"
 
 
-def _get(url: str, key: str, retries: int = 3) -> Any:
+def _get(url: str, key: str, retries: int = 4) -> Any:
     sep = "&" if "?" in url else "?"
     full = f"{url}{sep}api_key={urllib.parse.quote(key)}"
     for attempt in range(retries):
@@ -81,10 +81,12 @@ def _get(url: str, key: str, retries: int = 3) -> Any:
             with urllib.request.urlopen(urllib.request.Request(full, headers={"User-Agent": "gridiron-coach-training"}), timeout=60) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 404):
+            if e.code in (400, 401, 403, 404):
                 raise
             if attempt == retries - 1:
                 raise
+            if e.code == 429:  # Universe rate limit: back off properly
+                time.sleep(30 * (attempt + 1))
         except (urllib.error.URLError, TimeoutError):
             if attempt == retries - 1:
                 raise
@@ -125,7 +127,7 @@ def project_meta(project: str, key: str) -> dict[str, Any]:
         "images": p.get("images"),
         "classes": p.get("classes") or {},
         "workspace_name": (info.get("workspace") or {}).get("name"),
-        "versions": nums,
+        "versions": nums or list(range(int(p["versions"]), 0, -1)) if isinstance(p.get("versions"), int) and not nums else nums,
         "version_images": {int(str(v["id"]).split("/")[-1]): v.get("images") for v in versions if str(v.get("id", "")).split("/")[-1].isdigit()},
     }
 
@@ -207,13 +209,17 @@ def main(argv: list[str] | None = None) -> int:
         d.extra = {"listed_images": meta["images"], "classes": meta["classes"], "versions": meta["versions"], "type": meta["type"]}
         decisions.append(d)
         print(f"VET {json.dumps({'project': project, 'accepted': d.accepted, 'licence': meta['license'], 'images': meta['images'], 'classes': meta['classes'], 'name': meta['name'], 'reasons': d.reasons})}")
-        licence_ok = d.licence in ("cc-by-4.0", "public-domain")
         want = d.accepted and (not a.max_sets or accepted_sets < a.max_sets)
-        if not (want or (a.thumbs and licence_ok and d.used_for != "heldout-eval")):
+        # samples for the footage check: sets awaiting review, and accepted ones (to re-check)
+        show = a.thumbs and (d.used_for == "pending-review" or d.accepted)
+        if not (want or show):
+            if d.accepted:
+                d.accepted, d.used_for = False, "none"
+                d.reasons.append(f"not used: --max-sets {a.max_sets} reached (smoke run)")
             continue
         version = max(meta["versions"]) if meta["versions"] else None
         if version is None:
-            for v in range(15, 0, -1):
+            for v in range(6, 0, -1):
                 try:
                     _get(f"{API}/{project}/{v}", key, retries=1)
                     version = v
@@ -232,9 +238,10 @@ def main(argv: list[str] | None = None) -> int:
             d.reasons.append(f"download failed: {e}")
             continue
         for t in thumbs(next((dest / s for s in C.SPLITS if (dest / s).is_dir()), dest), a.thumbs) if a.thumbs else []:
-            print(f"THUMB {project} {t}")
+            print(f"THUMB {project} {t}", flush=True)
         if not want:
             continue
+        time.sleep(2)  # be gentle with the export API
         accepted_sets += 1
         for split in C.SPLITS:
             f = dest / split / "_annotations.coco.json"

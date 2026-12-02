@@ -35,7 +35,7 @@ RED_FLAGS: dict[str, str] = {
     r"super\s?bowl": "Super Bowl broadcast",
     r"madden|\bfifa\b|video\s?game|gameplay": "video game footage (publisher's copyright)",
     r"screenshot|screen\s?cap|screengrab": "screen captures",
-    r"goal\s?keeper|\bgk\b|_gk\b|soccer|premier\s?league|bundesliga|la\s?liga|\buefa\b|corner|goal[\s_-]?net": "association football (soccer), not American football; usually broadcast",
+    r"goal\s?keeper|\bgk\b|_gk\b|soccer|premier\s?league|bundesliga|la\s?liga|\buefa\b|goal[\s_-]?net": "association football (soccer), not American football; usually broadcast",
 }
 # A photo or video a US-government employee took at a service-academy game is a government work
 # even though the game is an NCAA game: only the NCAA *broadcast* flag is waived for PD-USGov media.
@@ -105,11 +105,25 @@ class Decision:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-# Hand decisions after looking at sample frames (training/README.md lists them with the reasoning).
-# They override the automatic red-flag scan in either direction, but never the licence check.
+# Hand decisions after looking at sample frames (the THUMB lines roboflow_ccby.py prints in the
+# workflow log). Text checks alone missed most broadcast sets, so a set that passes them is only
+# "pending review" until it is listed here. Overrides the text checks, never the licence check.
+REVIEWED = "2026-12-02, finetune.yml run samples"
 MANUAL: dict[str, tuple[bool, str]] = {
     "fh-technikum-wien-m15r2/american-football-player-detection": (
         False, "held-out eval set (nfl-amfb); its frames are also NFL All-22 film, so it is never trained on"),
+    "bronkscottema/football-players-zm06l": (
+        False, "frames are NFL TV broadcast (team logos, down-and-distance graphics, a social-media watermark): ripped broadcast"),
+    "americanfootballcv/american_football_detector": (
+        False, "frames are NFL broadcasts with CBS Sports / FOX NFL score bugs: ripped broadcast"),
+    "football-player-identification/football-player-detection-jdtdh": (
+        False, "college broadcast frames (Big 12 field logos, a video player's control bar): ripped broadcast"),
+    "university-of-michigan-28vnm/sportslocationtracking_players": (
+        False, "NFL on CBS broadcast graphics in every sample: ripped broadcast"),
+    "max-schneider-t7ycs/player-detection-e9ek8": (False, "video game screenshots (first-person shooter), not football"),
+    "myworkspace-dtna9/football-players-xjtd7": (False, "Premier League soccer broadcast"),
+    "dan-fzhxf/football-players-detection-gjtpl": (False, "soccer broadcast (Bundesliga scouting feed)"),
+    "football-tkegx/football1-udxft": (False, "soccer broadcast (Bundesliga scouting feed)"),
 }
 
 # Held-out for evaluation only: never trained on, whatever the licence.
@@ -148,8 +162,10 @@ def vet_roboflow(project: str, meta: dict[str, Any]) -> Decision:
     elif flags:
         d.reasons.extend(flags)
     else:
-        d.accepted = True
-        d.reasons.append("licence verified via the Roboflow API; no sign of broadcast, league, Hudl or YouTube footage in name/description/classes")
+        d.used_for = "pending-review"
+        d.reasons.append("licence verified via the Roboflow API and the text checks pass, but nobody has looked at its frames yet: "
+                         "check the THUMB samples in the workflow log and add it to licences.MANUAL")
+        return d
     d.used_for = "train" if d.accepted else "none"
     return d
 

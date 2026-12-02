@@ -36,9 +36,20 @@ def _meta(**kw):
             "classes": {"player": 900}, **kw}
 
 
-def test_vet_roboflow_accepts_clean_cc_by():
+def test_vet_roboflow_clean_set_waits_for_review_then_accepts(monkeypatch):
+    d = L.vet_roboflow("someone/football-players-abc", _meta())
+    assert not d.accepted and d.used_for == "pending-review"
+    monkeypatch.setitem(L.MANUAL, "someone/football-players-abc", (True, "sideline film, no broadcast marks"))
     d = L.vet_roboflow("someone/football-players-abc", _meta())
     assert d.accepted and d.licence == "cc-by-4.0" and d.used_for == "train"
+    monkeypatch.setitem(L.MANUAL, "someone/football-players-abc", (False, "broadcast graphics"))
+    assert not L.vet_roboflow("someone/football-players-abc", _meta()).accepted
+
+
+def test_vet_roboflow_relevance():
+    assert "README" in " ".join(L.vet_roboflow("a/b", _meta(classes={"Roboflow is an end-to-end computer vision platform that helps you": 5})).reasons)
+    assert any("off-topic" in r for r in L.vet_roboflow("a/high-x", _meta(name="high", classes={"high-beam": 9})).reasons)
+    assert any("people are" in r for r in L.vet_roboflow("a/american-football", _meta(classes={"ball": 90, "player": 10})).reasons)
 
 
 def test_vet_roboflow_refusals():
@@ -71,7 +82,8 @@ def test_vet_dvids():
     assert not L.vet_dvids({"id": "image:2", "title": "Game", "credit": "Courtesy photo"}).accepted
 
 
-def test_manifest_and_attribution(tmp_path):
+def test_manifest_and_attribution(tmp_path, monkeypatch):
+    monkeypatch.setitem(L.MANUAL, "ws/clean-set", (True, "reviewed"))
     ds = [L.vet_roboflow("ws/clean-set", _meta(name="Clean Set")), L.vet_roboflow("ws/nfl-set", _meta()),
           L.vet_commons("Navy football 01.jpg", _ext())]
     ds[0].images = 321
