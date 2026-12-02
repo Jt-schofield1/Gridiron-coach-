@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-Gridiron Coach detector fine-tuning: the Kaggle kernel (free T4), pushed by .github/workflows/finetune.yml.
+Gridiron Coach detector fine-tuning: the Kaggle kernel (free T4), pushed by training/kaggle/launch.py (locally or from .github/workflows/finetune.yml).
 
-It reads a private Kaggle dataset made by the workflow's CPU job:
+It reads a private Kaggle dataset pushed by training/kaggle/launch.py:
     params.json      student size, resolution, epochs, teacher, budgets (see DEFAULTS)
-    code.tar.gz      the repo's training/ package
-    data.tar         roboflow/ (CC BY sets, COCO), frames/ + commons/ + dvids/ (public-domain media),
-                     heldout-phash.json, *-manifest.json
+    code.tar.gz      the repo's training/ package, scripts/detector/commons-pd.json, src/film/ai/models.ts
+    keys.json        optional {"ROBOFLOW_API_KEY", "DVIDS_API_KEY"}; Kaggle Secrets with those names win
+    data.tar         optional, pre-fetched inputs (old flow). Without it the kernel fetches everything
+                     itself (training/fetch.py; kernels have internet), which costs no Actions minutes.
 and writes to /kaggle/working/out (what `kaggle kernels output` downloads):
     rfdetr-<model>-football-<S>.onnx, classmap.json, model-card.json,
-    ATTRIBUTION.md, licence-manifest.json, dataset-stats.json, pseudo-stats.json
+    ATTRIBUTION.md, licence-manifest.json, dataset-stats.json, pseudo-stats.json,
+    eval.json + eval.md (baseline vs fine-tuned on the held-out nfl-amfb test split)
 
-Steps: assert CUDA -> install pinned deps -> pseudo-label the PD frames with the teacher
-(training/pseudolabel.py) -> assemble with the CC BY sets + held-out check + zoom-out mosaics
-(training/assemble.py) -> train the student and export ONNX (training/train_rfdetr.py).
+Steps: assert CUDA -> install pinned deps -> fetch (held-out set + hashes, CC BY sets, PD media,
+frames) -> pseudo-label the PD frames with the teacher (training/pseudolabel.py) -> assemble with the
+CC BY sets + held-out check + zoom-out mosaics (training/assemble.py) -> train the student and export
+ONNX (training/train_rfdetr.py) -> held-out eval (training/heldout_eval.py).
 
 The smoke job runs this same file on a GitHub CPU runner: GC_INPUT=<dir> GC_OUT=<dir>, params.smoke=true.
 """
@@ -35,11 +38,13 @@ DEFAULTS = {
     "student": "nano", "resolution": 384, "epochs": 30, "batch_size": 8, "grad_accum": 2, "lr": 1e-4,
     "teacher": "large", "max_frames": 6000, "max_stills": 0, "mosaics": 0.5, "max_mosaics": 0,
     "smoke": False, "early_stopping": True, "num_workers": 2, "train_hours": 4.0,
+    "sources": "roboflow,commons,dvids", "max_videos": 40, "thumbs": 3,
 }
 # Rough T4 training throughput (images/s, AMP, default batch) used only to cap epochs so a run fits the
 # Kaggle session and the workflow's wait. Conservative guesses; the log prints the real epoch times.
 T4_IMAGES_PER_S = {"nano": 18.0, "small": 8.0, "medium": 5.0}
 PIP = ["rfdetr[train,onnx]==1.12.1", "ensemble-boxes==1.0.11", "imagehash==4.3.2", "supervision==0.30.0", "onnxruntime"]
+KEYS = ("ROBOFLOW_API_KEY", "DVIDS_API_KEY")
 
 
 def log(msg: str) -> None:
@@ -65,6 +70,44 @@ def safe_extract(tar_path: Path, dest: Path) -> None:
         t.extractall(dest)
 
 
+def load_keys(inp: Path) -> None:
+    """API keys into the environment (never printed): Kaggle Secrets first, then keys.json in the private dataset."""
+    try:
+        from kaggle_secrets import UserSecretsClient  # only inside Kaggle
+
+        client = UserSecretsClient()
+        for k in KEYS:
+            try:
+                if v := client.get_secret(k):
+                    os.environ.setdefault(k, v)
+            except Exception:  # noqa: BLE001 - secret not attached to this kernel
+                pass
+    except ImportError:
+        pass
+    f = inp / "keys.json"
+    if f.exists():
+        for k, v in json.loads(f.read_text()).items():
+            if k in KEYS and v:
+                os.environ.setdefault(k, v)
+    log("keys: " + ", ".join(f"{k} {'present' if os.environ.get(k) else 'missing'}" for k in KEYS))
+
+
+def ensure_ffmpeg(bin_dir: Path) -> None:
+    import shutil
+
+    if shutil.which("ffmpeg"):
+        return
+    log("no ffmpeg on PATH: using imageio-ffmpeg's static build (BSD-2-Clause wrapper, LGPL ffmpeg binary run as a tool)")
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "imageio-ffmpeg"], check=True)
+    import imageio_ffmpeg
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    link = bin_dir / "ffmpeg"
+    if not link.exists():
+        link.symlink_to(imageio_ffmpeg.get_ffmpeg_exe())
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+
 def main() -> int:
     inp = find_input()
     params = {**DEFAULTS, **json.loads((inp / "params.json").read_text())}
@@ -88,9 +131,19 @@ def main() -> int:
     out = Path(os.environ.get("GC_OUT", "/kaggle/working/out"))
     out.mkdir(parents=True, exist_ok=True)
     safe_extract(inp / "code.tar.gz", work / "code")
-    safe_extract(inp / "data.tar", work / "data")
     sys.path.insert(0, str(work / "code"))
     data = work / "data"
+    if (inp / "data.tar").exists():
+        safe_extract(inp / "data.tar", data)
+    else:
+        load_keys(inp)
+        ensure_ffmpeg(work / "bin")
+        from training import fetch
+
+        t0 = time.time()
+        fetch.main(["--root", str(data), "--sources", str(params["sources"]), "--max-videos", str(params["max_videos"]),
+                    "--thumbs", str(params["thumbs"]), *(["--smoke"] if smoke else [])])
+        log(f"fetch took {(time.time() - t0) / 60:.1f} min")
 
     from training import assemble, licences, pseudolabel
     from training import train_rfdetr
@@ -149,6 +202,17 @@ def main() -> int:
     for f in [*(train_out / "onnx").glob("*.onnx"), train_out / "classmap.json", train_out / "model-card.json"]:
         if f.exists():
             (out / f.name).write_bytes(f.read_bytes())
+    heldout = data / "heldout" / "nfl-amfb" / "test" / "_annotations.coco.json"
+    onnx = sorted(out.glob("*.onnx"))
+    if heldout.exists() and onnx and (out / "classmap.json").exists():
+        from training import heldout_eval
+
+        log("held-out eval: baseline vs fine-tuned on the nfl-amfb test split")
+        heldout_eval.main(["--coco", str(heldout), "--student", params["student"], "--model", str(onnx[0]),
+                           "--classmap", str(out / "classmap.json"), "--cache", str(work / "models"), "--out", str(out / "eval.json"),
+                           *(["--limit", "3"] if smoke else [])])
+    else:
+        log("held-out eval skipped (no nfl-amfb test split: ROBOFLOW_API_KEY missing?)")
     log(f"outputs: {sorted(p.name for p in out.iterdir())}")
     return 0
 

@@ -4,11 +4,10 @@
 name: Training tests
 on:
   workflow_dispatch:
+  # pull requests only (a push to a PR branch already triggers this once); main is covered by the PR that merged
   pull_request:
-    paths: ['training/**', '.github/workflows/training-tests.yml']
-  push:
-    branches: [main, feat/detector-finetune]
-    paths: ['training/**', '.github/workflows/training-tests.yml']
+    paths: ['training/**', 'src/film/ai/models.ts', '.github/workflows/training-tests.yml']
+concurrency: { group: 'training-tests-${{ github.ref }}', cancel-in-progress: true }
 jobs:
   pytest:
     runs-on: ubuntu-latest

@@ -1,286 +1,102 @@
-# Fine-tune the film player detector (training/README.md). Data is fetched here on a CPU runner (the
-# dev sandbox cannot reach Roboflow / Commons / DVIDS), pushed to Kaggle as a private dataset, trained
-# by a private Kaggle kernel on a free T4, then evaluated here against the held-out nfl-amfb test split.
-# Media is downloaded at run time and never committed; artifacts expire after a few days.
+# Fine-tune the film player detector (training/README.md). Everything heavy runs in a private Kaggle
+# kernel on a free T4 (it has internet): data fetch from Roboflow / Commons / DVIDS, frames,
+# pseudo-labels, training, ONNX export and the baseline-vs-fine-tuned check on the held-out nfl-amfb
+# test split. This workflow only launches the kernel or collects its output, a few minutes of
+# Actions time each. The same steps run from any machine with the Kaggle CLI:
+#   python training/kaggle/launch.py push | status | collect
 #
-# smoke=true skips Kaggle: tiny data, 1 epoch of Nano on this CPU runner, same kernel script.
-# collect=true skips data + push: waits for the last Kaggle run to finish, then evaluates it
-# (for runs that outlive this job's 6 h limit).
+# mode=push     upload code + params (+ API keys) as a private dataset and start the kernel; returns at once
+# mode=collect  one status check; when the kernel is done, download the model + eval report as an artifact
+# mode=smoke    the same kernel on this CPU runner: a handful of images, 1 epoch of Nano (plumbing check)
 name: Detector fine-tune
 on:
   workflow_dispatch:
     inputs:
+      mode: { description: 'push = start on Kaggle, collect = fetch the result, smoke = CPU plumbing check', type: choice, options: [push, collect, smoke], default: push }
       sources: { description: 'data sources (roboflow,commons,dvids)', default: 'roboflow,commons,dvids' }
       student: { description: 'student model (nano = Fast tier, small = Balanced tier)', type: choice, options: [nano, small], default: nano }
       resolution: { description: 'student input size (384 Fast, 512 Balanced; divisible by 32)', default: '384' }
       epochs: { description: 'training epochs (early stopping may end sooner)', default: '30' }
-      smoke: { description: 'smoke test on the CPU runner, no Kaggle', type: boolean, default: false }
-      collect: { description: 'only wait for + evaluate the last Kaggle run', type: boolean, default: false }
       teacher: { description: 'pseudo-label teacher (large recommended)', default: 'large' }
       max_frames: { description: 'teacher budget in 10 fps video frames', default: '6000' }
       max_videos: { description: 'max public-domain videos per source', default: '40' }
-      thumbs: { description: 'print N sample thumbnails per licence-clean Roboflow set (footage check)', default: '3' }
-  # A push that changes this file runs the smoke test (it also registers the workflow so it can be
-  # dispatched from its branch before it reaches main).
-  push:
-    branches: [feat/detector-finetune]
-    paths: ['.github/workflows/finetune.yml']
+      thumbs: { description: 'print N sample thumbnails per licence-clean Roboflow set (footage check, in the kernel log)', default: '3' }
 concurrency: { group: detector-finetune, cancel-in-progress: false }
 defaults:
   run:
-    shell: bash  # = bash -eo pipefail: a failing command in a `| tee` pipeline fails the step
-env:
-  SMOKE: ${{ github.event_name == 'push' || inputs.smoke }}
-  COLLECT: ${{ inputs.collect }}
-  STUDENT: ${{ inputs.student || 'nano' }}
-  RES: ${{ inputs.resolution || '384' }}
-  EPOCHS: ${{ inputs.epochs || '30' }}
-  SOURCES: ${{ inputs.sources || 'roboflow,commons,dvids' }}
-  HELDOUT_PROJECT: fh-technikum-wien-m15r2/american-football-player-detection
+    shell: bash
 jobs:
-  secrets:
-    runs-on: ubuntu-latest
-    outputs:
-      kaggle: ${{ steps.check.outputs.kaggle }}
-    steps:
-      - name: Check secrets (present / missing only; values are never printed)
-        id: check
-        env:
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-          ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
-          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
-        run: |
-          {
-            echo "### Secrets"
-            for n in KAGGLE_USERNAME KAGGLE_KEY ROBOFLOW_API_KEY DVIDS_API_KEY; do
-              if [ -n "${!n}" ]; then echo "- $n: present"; else echo "- $n: missing"; fi
-            done
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ]; then echo kaggle=true >> "$GITHUB_OUTPUT"; else echo kaggle=false >> "$GITHUB_OUTPUT"; fi
-          if [ "$SMOKE" != "true" ] && { [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; }; then
-            msg="KAGGLE_USERNAME and KAGGLE_KEY repository secrets are required for a real run. Create a free Kaggle account, verify a phone number (needed for GPU + internet in kernels), then Settings > API > Create New Token; put the username and key from kaggle.json in GitHub > Settings > Secrets and variables > Actions. Or run with smoke=true."
-            echo "::error title=Kaggle secrets missing::$msg"
-            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
-  data:
-    needs: secrets
-    if: github.event_name == 'push' || inputs.collect != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
-      DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12', cache: pip, cache-dependency-path: training/requirements.txt }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: pip install -r training/requirements.txt
-      - name: Install ffmpeg
-        run: |
-          for i in 1 2 3; do sudo apt-get install -y -q ffmpeg >/dev/null && break; sudo apt-get update -q || true; sleep 10; done
-          ffmpeg -version | head -1
-      - name: Held-out eval images (never trained on)
-        run: |
-          mkdir -p /tmp/heldout /tmp/ft
-          dirs=""
-          if [ -n "$ROBOFLOW_API_KEY" ]; then
-            node scripts/detector/roboflow.mjs --project=$HELDOUT_PROJECT --out=/tmp/heldout/nfl-amfb --version=3 > /tmp/heldout/nfl-amfb.path
-            dirs="$(dirname "$(cat /tmp/heldout/nfl-amfb.path)")"
-          fi
-          node scripts/detector/commons.mjs --out=/tmp/heldout/commons && dirs="$dirs /tmp/heldout/commons"
-          python -m training.leakage hash --out /tmp/ft/heldout-phash.json $dirs
-      - name: CC BY 4.0 Roboflow sets
-        if: contains(env.SOURCES, 'roboflow') && env.ROBOFLOW_API_KEY != ''
-        run: |
-          extra=""; [ "$SMOKE" = "true" ] && extra="--max-sets 1 --max-images 12"
-          python -m training.sources.roboflow_ccby --out /tmp/ft/roboflow --raw /tmp/roboflow-raw \
-            --heldout-phash /tmp/ft/heldout-phash.json --thumbs ${{ inputs.thumbs || '3' }} $extra | tee /tmp/roboflow.log
-          # THUMB lines (base64 JPEG samples) stay in the log for the footage check; the summary gets the decisions
-          grep '^SET ' /tmp/roboflow.log >> "$GITHUB_STEP_SUMMARY" || true
-      - name: Public-domain Wikimedia Commons (PD-USGov)
-        if: contains(env.SOURCES, 'commons')
-        run: |
-          extra="--max-videos ${{ inputs.max_videos || '40' }}"
-          [ "$SMOKE" = "true" ] && extra="--per-query 25 --max-images 10 --max-videos 1 --max-video-mb 80"
-          python -m training.sources.commons --out /tmp/ft/commons $extra | tee /tmp/commons.log
-          grep '^COMMONS' /tmp/commons.log >> "$GITHUB_STEP_SUMMARY" || true
-      - name: Public-domain DVIDS (needs DVIDS_API_KEY)
-        if: contains(env.SOURCES, 'dvids') && env.SMOKE != 'true'
-        run: python -m training.sources.dvids --out /tmp/ft/dvids --max-videos ${{ inputs.max_videos || '40' }}
-      - name: Frames (ffmpeg 10 fps for tracking, 2 fps training candidates, pHash dedup + held-out check)
-        run: |
-          files=""
-          for f in /tmp/ft/commons/files.json /tmp/ft/dvids/files.json; do [ -f "$f" ] && files="$files --files $f"; done
-          extra=""; [ "$SMOKE" = "true" ] && extra="--max-seconds 3 --max-clips 1"
-          if [ -n "$files" ]; then python -m training.frames $files --out /tmp/ft/frames --root /tmp/ft --heldout-phash /tmp/ft/heldout-phash.json $extra | tee -a "$GITHUB_STEP_SUMMARY"; fi
-      - name: Package the Kaggle dataset
-        run: |
-          mkdir -p /tmp/kaggle-ds
-          # videos are not needed once decoded; frames.json points at frames/ and the still images
-          tar -C /tmp/ft --exclude='./commons/videos' --exclude='./dvids/videos' -cf /tmp/kaggle-ds/data.tar .
-          tar --exclude='__pycache__' --exclude='training/tests' -czf /tmp/kaggle-ds/code.tar.gz training
-          python - <<'EOF'
-          import json, os
-          smoke = os.environ["SMOKE"] == "true"
-          p = {"student": os.environ["STUDENT"], "resolution": int(os.environ["RES"]), "epochs": int(os.environ["EPOCHS"]),
-               "teacher": "${{ inputs.teacher || 'large' }}", "max_frames": int("${{ inputs.max_frames || '6000' }}"), "smoke": smoke,
-               "run": "${{ github.run_id }}", "commit": "${{ github.sha }}"}
-          if smoke:
-              p.update(student="nano", resolution=384, epochs=1, teacher="nano", max_frames=12, max_stills=10, max_mosaics=4,
-                       batch_size=2, grad_accum=1, num_workers=0, early_stopping=False)
-          if p["student"] == "small" and p["resolution"] == 384:
-              print("note: Small at 384; the Balanced tier runs at 512")
-          json.dump(p, open("/tmp/kaggle-ds/params.json", "w"), indent=1)
-          print(json.dumps(p))
-          EOF
-          ls -la /tmp/kaggle-ds | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with: { name: kaggle-dataset, path: /tmp/kaggle-ds/, retention-days: 3 }
-
-  smoke-train:
-    needs: data
-    if: github.event_name == 'push' || inputs.smoke == true
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12', cache: pip, cache-dependency-path: training/requirements.txt }
-      - uses: actions/download-artifact@v4
-        with: { name: kaggle-dataset, path: /tmp/kaggle-ds }
-      - name: Install CPU torch + rfdetr (the Kaggle image has CUDA torch)
-        run: |
-          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-          pip install "rfdetr[train,onnx]==1.12.1" onnxruntime -r training/requirements.txt
-          pip list 2>/dev/null | grep -iE '^(torch|rfdetr|supervision|trackers|ensemble|imagehash|onnx)' || true
-      - name: Kernel on CPU (smoke)
-        env: { GC_INPUT: /tmp/kaggle-ds, GC_OUT: /tmp/out, GC_WORK: /tmp/gc }
-        run: python training/kaggle/kernel.py
-      - uses: actions/upload-artifact@v4
-        with: { name: model, path: /tmp/out/, retention-days: 7 }
-
   kaggle:
-    needs: [secrets, data]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.secrets.result == 'success' && inputs.smoke != true && (inputs.collect == true || needs.data.result == 'success')
+    if: inputs.mode != 'smoke'
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 20
     env:
       KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
       KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+      DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
     steps:
+      - name: Check secrets (present / missing only; values are never printed)
+        run: |
+          for n in KAGGLE_USERNAME KAGGLE_KEY ROBOFLOW_API_KEY DVIDS_API_KEY; do
+            if [ -n "${!n}" ]; then echo "- $n: present"; else echo "- $n: missing"; fi
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "::error title=Kaggle secrets missing::Create a free Kaggle account, verify a phone number (needed for GPU + internet in kernels), then Settings > API > Create New Token, and add KAGGLE_USERNAME and KAGGLE_KEY as repository secrets."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install kaggle && kaggle --version
-      - uses: actions/download-artifact@v4
-        if: inputs.collect != true
-        with: { name: kaggle-dataset, path: /tmp/kaggle-ds }
-      - name: Push the private dataset
-        if: inputs.collect != true
+      - run: pip install -q kaggle
+      - name: Start the Kaggle kernel
+        if: inputs.mode == 'push'
         run: |
-          envsubst < training/kaggle/dataset-metadata.template.json > /tmp/kaggle-ds/dataset-metadata.json
-          ds="$KAGGLE_USERNAME/gridiron-detector-data"
-          if kaggle datasets status "$ds" >/dev/null 2>&1; then
-            kaggle datasets version -p /tmp/kaggle-ds -m "run ${{ github.run_id }}" 2>&1 | tee /tmp/push.log
-          else
-            kaggle datasets create -p /tmp/kaggle-ds 2>&1 | tee /tmp/push.log   # private unless --public
-          fi
-          grep -qiE 'error|invalid|denied|forbidden|unauthori' /tmp/push.log && { echo "::error title=Kaggle dataset push failed::$(tail -3 /tmp/push.log)"; exit 1; }
-          for i in $(seq 1 60); do
-            s=$(kaggle datasets status "$ds" 2>&1 | tail -1); echo "dataset: $s"
-            echo "$s" | grep -qi ready && break; sleep 20
-          done
-      - name: Push the kernel (private, GPU T4, internet on)
-        if: inputs.collect != true
+          python training/kaggle/launch.py push --student ${{ inputs.student }} --resolution ${{ inputs.resolution }} \
+            --epochs ${{ inputs.epochs }} --teacher ${{ inputs.teacher }} --max-frames ${{ inputs.max_frames }} \
+            --max-videos ${{ inputs.max_videos }} --sources ${{ inputs.sources }} --thumbs ${{ inputs.thumbs }} \
+            --run ${{ github.run_id }} --commit ${{ github.sha }}
+      - name: Collect (one status check; no waiting)
+        if: inputs.mode == 'collect'
         run: |
-          mkdir -p /tmp/kernel && cp training/kaggle/kernel.py /tmp/kernel/
-          envsubst < training/kaggle/kernel-metadata.template.json > /tmp/kernel/kernel-metadata.json
-          kaggle kernels push -p /tmp/kernel 2>&1 | tee /tmp/kpush.log
-          if grep -qiE 'error|invalid|denied|forbidden|not allowed|verify|unauthori|maximum' /tmp/kpush.log; then
-            echo "::error title=Kaggle kernel push failed::$(tail -3 /tmp/kpush.log) (GPU and internet in kernels need a phone-verified Kaggle account)"
-            exit 1
-          fi
-          sleep 60
-      - name: Wait for the kernel
-        run: |
-          k="$KAGGLE_USERNAME/gridiron-detector-finetune"
-          start=$(date +%s)
-          while :; do
-            s=$(kaggle kernels status "$k" 2>&1 | tr '\n' ' '); echo "$(date -u +%H:%M) $s"
-            case "$(echo "$s" | tr 'A-Z' 'a-z')" in
-              *'status "complete'*|*'status "kernelworkerstatus.complete'*) break ;;
-              *error*|*cancel*|*'status "failed'*)
-                echo "::error title=Kaggle kernel failed::$s"
-                kaggle kernels logs "$k" 2>/dev/null | tail -120 || true
-                exit 1 ;;
-            esac
-            if [ $(( $(date +%s) - start )) -gt 20400 ]; then
-              echo "::warning title=Still training::Kaggle kernel still running after 5h40; re-run this workflow with collect=true to evaluate it when it finishes."
-              exit 1
-            fi
-            sleep 120
-          done
-      - name: Download the model
-        run: |
-          kaggle kernels output "$KAGGLE_USERNAME/gridiron-detector-finetune" -p /tmp/kout
-          ls -la /tmp/kout /tmp/kout/out 2>/dev/null || true
-          mkdir -p /tmp/out && cp -r /tmp/kout/out/. /tmp/out/ 2>/dev/null || cp /tmp/kout/*.onnx /tmp/kout/*.json /tmp/kout/*.md /tmp/out/ 2>/dev/null || true
-          kaggle kernels logs "$KAGGLE_USERNAME/gridiron-detector-finetune" 2>/dev/null | grep -E '^\[|PSEUDO|DATASET|FRAMES|capping|ONNX|classmap|mAP|Epoch' | tail -80 || true
-          ls /tmp/out/*.onnx >/dev/null || { echo "::error title=No model::the kernel finished without an ONNX file"; exit 1; }
+          set +e
+          python training/kaggle/launch.py collect --out /tmp/out | tee /tmp/collect.log
+          rc=${PIPESTATUS[0]}
+          sed -n '/^### Held-out/,/^$/p' /tmp/collect.log >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 3 ]; then echo "::notice title=Still running::the Kaggle kernel has not finished; run collect again later"; exit 0; fi
+          exit $rc
       - uses: actions/upload-artifact@v4
-        with: { name: model, path: /tmp/out/, retention-days: 14 }
+        if: inputs.mode == 'collect'
+        with: { name: 'detector-finetune-${{ github.run_id }}', path: /tmp/out/, retention-days: 30, if-no-files-found: ignore }
 
-  eval:
-    needs: [smoke-train, kaggle]
-    if: always() && (needs.smoke-train.result == 'success' || needs.kaggle.result == 'success')
+  smoke:
+    if: inputs.mode == 'smoke'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci && npm i --no-save sharp
-      - uses: actions/download-artifact@v4
-        with: { name: model, path: /tmp/model }
-      - uses: actions/cache@v4
-        with: { path: /tmp/models, key: "rfdetr-${{ hashFiles('src/film/ai/models.ts') }}" }
-      - name: Held-out set (nfl-amfb test split; never trained on)
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: training/requirements.txt }
+      - name: Install CPU torch + rfdetr + ffmpeg (the Kaggle image has CUDA torch and ffmpeg)
         run: |
-          [ -n "$ROBOFLOW_API_KEY" ] || { echo "::error::ROBOFLOW_API_KEY is needed to fetch the held-out set"; exit 1; }
-          node scripts/detector/roboflow.mjs --project=$HELDOUT_PROJECT --out=/tmp/heldout --version=3 > /tmp/heldout.path
-      - name: Baseline vs fine-tuned
+          pip install -q --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install -q "rfdetr[train,onnx]==1.12.1" onnxruntime -r training/requirements.txt
+          for i in 1 2 3; do sudo apt-get install -y -q ffmpeg >/dev/null && break; sudo apt-get update -q || true; sleep 10; done
+      - name: Kernel on CPU (fetches a handful of images itself, 1 epoch of Nano)
+        env: { GC_INPUT: /tmp/kin, GC_OUT: /tmp/out, GC_WORK: /tmp/gc }
         run: |
-          onnx=$(ls /tmp/model/*.onnx | head -1)
-          S=$(python3 -c "import json;print(json.load(open('/tmp/model/model-card.json'))['inputSize'])")
-          M=$(python3 -c "import json;print(json.load(open('/tmp/model/model-card.json'))['model'])")
-          tier=fast; [ "$M" = "small" ] && tier=balanced
-          limit=0; [ "$SMOKE" = "true" ] && limit=3
-          coco=$(cat /tmp/heldout.path)
-          mkdir -p /tmp/results
-          node scripts/detector/eval.mjs --coco=$coco --name=nfl-amfb-heldout --tiers=$tier --limit=$limit --cache=/tmp/models --out=/tmp/results/baseline.json
-          node scripts/detector/eval.mjs --coco=$coco --name=nfl-amfb-heldout --tiers=$tier --limit=$limit --cache=/tmp/models \
-            --modelFile=$onnx --inputSize=$S --classmap=/tmp/model/classmap.json --label="fine-tuned $M $S" --out=/tmp/results/finetuned.json
-          node -e '
-            const b = require("/tmp/results/baseline.json")[0], f = require("/tmp/results/finetuned.json")[0]
-            const pct = (x) => (100 * x).toFixed(1) + "%"
-            const row = (r) => `| ${r.model} | ${r.inputSize} | ${pct(r.app.recall)} | ${pct(r.app.precision)} | ${r.ap50.toFixed(3)} | ${pct(r.recallBySize.small.recall ?? 0)} | ${r.ms.run} |`
-            const md = [`### Held-out nfl-amfb test split: ${b.images} images, ${b.people} people`, "",
-              "| Model | Input | Recall @0.35 | Precision @0.35 | AP50 | Small-box recall | ms/frame (CPU) |", "|---|---|---|---|---|---|---|", row(b), row(f)].join("\n")
-            console.log(md)
-            console.log("COMPARE " + JSON.stringify({ images: b.images, baseline: { recall: b.app.recall, precision: b.app.precision, ap50: b.ap50 }, finetuned: { recall: f.app.recall, precision: f.app.precision, ap50: f.ap50 } }))
-            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n")'
-          cat /tmp/model/model-card.json
+          mkdir -p /tmp/kin
+          python - <<'EOF'
+          import importlib.util, json, os
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("launch", "training/kaggle/launch.py"); L = importlib.util.module_from_spec(spec); spec.loader.exec_module(L)
+          p = {"smoke": True, "student": "nano", "resolution": 384, "epochs": 1, "teacher": "nano", "max_frames": 12, "max_stills": 10,
+               "max_mosaics": 4, "batch_size": 2, "grad_accum": 1, "num_workers": 0, "early_stopping": False, "thumbs": 0,
+               "sources": "${{ inputs.sources }}", "run": "${{ github.run_id }}", "commit": "${{ github.sha }}"}
+          L.build_dataset(Path("/tmp/kin"), p, False, "smoke")  # keys come from the environment here
+          EOF
+          python training/kaggle/kernel.py
       - uses: actions/upload-artifact@v4
-        with:
-          name: detector-finetune-${{ github.run_id }}
-          path: |
-            /tmp/model/
-            /tmp/results/
-          retention-days: 30
+        with: { name: model-smoke, path: /tmp/out/, retention-days: 7 }

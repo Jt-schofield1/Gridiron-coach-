@@ -8,23 +8,34 @@ ONNX file that drops straight into the browser engine.
 
 ## Pipeline
 
-Everything runs from `.github/workflows/finetune.yml` (Actions > Detector fine-tune > Run workflow).
-The dev sandbox cannot reach Roboflow, Commons, DVIDS or Kaggle, so all network work happens there.
+Everything runs inside one private Kaggle kernel on a free T4 (Kaggle kernels have internet), so a run
+costs no GitHub Actions time beyond a minute to launch it. Start, check and collect it from any machine
+with the Kaggle CLI, or from Actions (`.github/workflows/finetune.yml`, `mode` = push / collect / smoke):
 
 ```
-CPU runner (GitHub)                                   Kaggle kernel (free T4, private)
- held-out hashes  (leakage.py)                         pseudolabel.py  teacher RF-DETR Large
- sources/roboflow_ccby.py  CC BY sets -> COCO                          full + flip + 3x2 tiles, WBF
- sources/commons.py        PD-USGov photos + video                     field mask, ByteTrack, size, grey fill
- sources/dvids.py          PD video (needs key)        assemble.py     merge + held-out check + augment.py mosaics
- frames.py                 ffmpeg 10 fps, pHash        train_rfdetr.py student Nano/Small, ONNX export
-        |  private Kaggle dataset (data.tar, code, params)         |  out/: .onnx, classmap.json, model-card.json,
-        +------------------------------------------------------->+       ATTRIBUTION.md, licence-manifest.json
-CPU runner: eval.mjs baseline vs fine-tuned on the held-out nfl-amfb test split -> step summary + artifact
+python training/kaggle/launch.py push [--student nano --resolution 384 --epochs 30]   # ~1 min, returns at once
+python training/kaggle/launch.py status                                               # running / complete / failed
+python training/kaggle/launch.py collect --out ./kaggle-out [--wait-min 600]          # model + eval.md
+```
+
+```
+launch.py: private dataset (params.json, code.tar.gz, keys.json) + private GPU kernel
+Kaggle kernel (kernel.py)
+ fetch.py       held-out nfl-amfb + Commons eval photos -> pHash (leakage.py)
+                sources/roboflow_ccby.py  CC BY sets -> COCO
+                sources/commons.py        PD-USGov photos + video (paced, Retry-After, 429 breaker)
+                sources/dvids.py          PD video (needs key)
+                frames.py                 ffmpeg 10 fps, pHash
+ pseudolabel.py teacher RF-DETR Large: full + flip + 3x2 tiles, WBF, field mask, ByteTrack, size, grey fill
+ assemble.py    merge + held-out check + augment.py mosaics
+ train_rfdetr.py student Nano/Small, ONNX export
+ heldout_eval.py baseline vs fine-tuned on the nfl-amfb test split
+ -> out/: .onnx, classmap.json, model-card.json, eval.json, eval.md, ATTRIBUTION.md, licence-manifest.json
 ```
 
 | Step | File | What it does |
 | --- | --- | --- |
+| Fetch | `fetch.py` | Runs every data step below in order inside the kernel (or on any machine with network + ffmpeg). |
 | Held-out hashes | `leakage.py hash` | pHash of every held-out eval image (nfl-amfb test split, the Commons photos in `scripts/detector/commons-pd.json`). |
 | CC BY sets | `sources/roboflow_ccby.py` | Reads each candidate's licence from the Roboflow API, vets it (`licences.py`), downloads COCO, maps every person class to `player`, drops balls, dedups across sets by pHash, drops anything near a held-out image. Writes `roboflow-manifest.json` and `ATTRIBUTION.md`. `--thumbs N` prints sample frames to the log for a human footage check. |
 | PD media | `sources/commons.py`, `sources/dvids.py` | MediaWiki / DVIDS search; licence verified **per file** from `extmetadata` (PD-USGov template or category, no "courtesy" or network credit). DVIDS only runs when `DVIDS_API_KEY` is set. Commons downloads are spaced 1.5 s apart, honour Retry-After, fetch 720p/480p transcodes of videos, and stop (keeping what they have) after 6 files in a row get HTTP 429 or after 45 min. |
@@ -32,21 +43,22 @@ CPU runner: eval.mjs baseline vs fine-tuned on the held-out nfl-amfb test split 
 | Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: frames under 25% field skipped; boxes with under 30% of their bottom half on the field dropped; ByteTrack (`supervision`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
 | Assemble | `assemble.py`, `augment.py` | Merges the CC BY sets and pseudo-labels, **fails the build** if any image is within 8 bits of a held-out image, then adds zoom-out mosaics: 2-4 images downscaled 0.1-0.5x onto a field-coloured canvas, with flip, brightness and motion blur. |
 | Train + export | `train_rfdetr.py` | Student RF-DETR Nano (384) or Small (512) from COCO weights; RF-DETR's own flip + multi-scale aug on top; `model.export(shape=(S,S), opset_version=17)`; `classmap.json` from the logits. |
-| Eval | `scripts/detector/eval.mjs` | Browser code path; baseline tier vs `--modelFile --classmap` on the held-out set. |
+| Eval | `heldout_eval.py` | In the kernel: a Python port of `scripts/detector/eval.mjs`'s browser path (toTensor, decodeDetr, IoU 0.5 greedy matching, AP50), baseline tier (pinned file from `models.ts`) vs the fine-tuned ONNX on the held-out nfl-amfb test split. `eval.mjs --modelFile --classmap` gives the same comparison in Node. |
 
 Run options: `student` (nano/small), `resolution` (384/512), `epochs`, `sources`, `teacher`,
-`max_frames`, `smoke`, `collect`. A Kaggle GPU session is capped at 12 h and an Actions job at 6 h:
-if training outlives the job, re-run with `collect=true` to wait for the kernel and evaluate it.
-`smoke=true` skips Kaggle and runs the same kernel on the CPU runner with a handful of images and
-one epoch of Nano (teacher Nano), to prove the plumbing.
+`max_frames`, `max_videos`, `thumbs`. A Kaggle GPU session is capped at 12 h; training is capped at
+`train_hours` (4 h) by trimming epochs. `mode=smoke` runs the same kernel on a GitHub CPU runner with a
+handful of images and one epoch of Nano (teacher Nano), to prove the plumbing.
 
-Secrets (Settings > Secrets and variables > Actions): `ROBOFLOW_API_KEY` (free Roboflow key),
-`KAGGLE_USERNAME` + `KAGGLE_KEY` (Kaggle > Settings > API > Create New Token; the account must be
-phone-verified for GPU and internet in kernels), optional `DVIDS_API_KEY`. The first job reports
-each as present/missing and stops a real run with instructions if Kaggle's are missing.
+Keys: the kernel needs `ROBOFLOW_API_KEY` (free Roboflow key; without it there is no held-out set and
+no CC BY data) and optionally `DVIDS_API_KEY`. Either attach Kaggle Secrets with those names to the
+kernel (Add-ons > Secrets) and push with `--no-keys`, or let `launch.py push` put the ones in its
+environment into the private dataset as `keys.json` (the Actions workflow does this from repository
+secrets). `KAGGLE_USERNAME` + `KAGGLE_KEY` (Kaggle > Settings > API > Create New Token) authenticate
+the CLI; the account must be phone-verified for GPU and internet in kernels.
 
 Unit tests (synthetic data, no network): `pip install -r training/requirements.txt && python -m pytest training/tests`;
-CI runs them in `.github/workflows/training-tests.yml` when `training/` changes.
+CI runs them on pull requests that change `training/`.
 
 ## Data and licences
 
@@ -62,7 +74,7 @@ search). A set passes the automatic checks only if the Roboflow API reports CC B
 domain), it is object detection, and its name, description and classes show no red flags (NFL, All-22,
 broadcast/network names, Hudl, YouTube, highlights, NCAA, video game, soccer) and look like football
 players. **That is not enough to train on it:** it stays `pending-review` until someone has looked at
-its sample frames (`THUMB` lines in the data job log) and written a decision into `licences.MANUAL`.
+its sample frames (`THUMB` lines in the kernel log) and written a decision into `licences.MANUAL`.
 
 | Set | Images | Decision |
 | --- | ---: | --- |
