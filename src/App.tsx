@@ -18,6 +18,7 @@ const PlaybookPage = lazy(() => import('./playbook/PlaybookPage'))
 const FilmRoom = lazy(() => import('./film/FilmRoom'))
 const SignInPage = lazy(() => import('./accounts/SignInPage'))
 const JoinPage = lazy(() => import('./accounts/JoinPage'))
+const PrintPage = lazy(() => import('./print/PrintPage'))
 
 function Gate({ children }: { children: ReactNode }) {
   const { team, loaded } = useApp()
@@ -34,6 +35,8 @@ const router = createBrowserRouter([
   { path: '/welcome', element: page(<Onboarding />) },
   { path: '/signin', element: page(<SignInPage />) },
   { path: '/join/:teamId/:code', element: page(<JoinPage />) },
+  // Print sheets stand alone (no nav): the page is the paper.
+  { path: '/print/:kind', element: <Gate>{page(<PrintPage />)}</Gate> },
   {
     path: '/', element: <Gate><Shell /></Gate>,
     children: [

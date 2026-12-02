@@ -596,7 +596,7 @@ const run = (formation: string, concept: string, dir: Dir = 'R'): Entry => ({ fo
 const pass = (formation: string, concept: string, dir: Dir = 'R'): Entry => ({ formation, concept, gen: PASSES[concept], dir, type: 'pass' })
 
 const ENTRIES: Entry[] = [
-  run('i-right', 'Inside Zone'), run('pistol-ace', 'Inside Zone'), run('gun-doubles', 'Inside Zone', 'L'), run('i-left', 'Inside Zone', 'L'),
+  run('i-right', 'Inside Zone'), run('gun-trips-rt', 'Inside Zone'), run('pistol-ace', 'Inside Zone'), run('gun-doubles', 'Inside Zone', 'L'), run('i-left', 'Inside Zone', 'L'),
   run('gun-trips-rt', 'Zone Read', 'L'), run('gun-yoff-rt', 'Zone Read'),
   run('i-right', 'Outside Zone'), run('pistol-wing-rt', 'Outside Zone'),
   run('i-right', 'Power'), run('strong-i-rt', 'Power'), run('gun-yoff-rt', 'Power'), run('double-wing', 'Power'), run('i-left', 'Power', 'L'),

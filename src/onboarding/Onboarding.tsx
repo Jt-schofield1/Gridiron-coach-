@@ -12,7 +12,8 @@ import { ColorPicker, TeamPreview } from '../ui/teamLook'
 import { LEVELS, ROLES } from '../data/labels'
 import { ONBOARDING_DRAFT_KEY } from '../data/reset'
 import { useDocumentTitle } from '../app/useDocumentTitle'
-import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, SCHEMES, starterPlays } from '../playbook/formations'
+import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, SCHEMES } from '../playbook/formations'
+import { buildRecommended, recommendedFor } from '../playbook/starter'
 import type { PlayPlayer } from '../playbook/model'
 import { parseRoster } from '../roster/parseRoster'
 import { autoDepth } from '../roster/autoDepth'
@@ -87,7 +88,8 @@ export default function Onboarding() {
     ]
     const players: Player[] = roster.map((p) => ({ ...p, id: uid(), level: levelFor(p, d.levels, topLevel(d.levels)) }))
     const now = Date.now()
-    const plays = starterPlays(d.offense, d.defense).map((p) => ({ ...p, id: uid(), createdAt: now, updatedAt: now }))
+    // A starter book from the library, picked for the scheme and the age of the players.
+    const plays = buildRecommended(recommendedFor(team), [], team.levels, now)
     const depth = d.levels.flatMap((lv) => autoDepth(players, lv))
     await db.transaction('rw', [db.team, db.staff, db.players, db.plays, db.depth], async () => {
       await Promise.all([db.team.clear(), db.staff.clear(), db.players.clear(), db.plays.clear(), db.depth.clear()])
@@ -212,7 +214,7 @@ function StepColors({ d, up }: StepProps) {
 function StepSchemes({ d, up }: StepProps) {
   return (
     <div>
-      <H title="How you play" sub="We'll load base formations and starter plays so your playbook isn't empty on day one." />
+      <H title="How you play" sub="We'll start your playbook with plays from the library that fit this scheme and the age of your players." />
       <h2 className="mb-3 text-sm font-semibold">Offense</h2>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {SCHEMES.offense.map((s) => <SchemeCard key={s.id} on={d.offense === s.id} name={s.name} blurb={s.blurb} onClick={() => up({ offense: s.id })} players={OFFENSE_FORMATIONS[s.formations[0]]()} />)}
@@ -331,7 +333,7 @@ function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: n
     `Added ${res.staff} coach${res.staff === 1 ? '' : 'es'} with their permissions`,
     `Loaded ${res.players} players`,
     `Built ${res.depth} depth charts`,
-    `Created ${res.plays} starter plays`,
+    `Added ${res.plays} starter plays from the library`,
     'Your program is ready',
   ] : []
   useEffect(() => {
