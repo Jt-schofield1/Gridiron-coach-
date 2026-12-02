@@ -1,9 +1,9 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2 } from 'lucide-react'
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { db, uid } from '../data/db'
-import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Wipe, inputCls, spring } from '../ui/kit'
+import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Toast, Wipe, inputCls, spring, titleCls, type ToastMsg } from '../ui/kit'
 import { starterPlays } from './formations'
 import { mirrorPlay } from './geometry'
 import { WRISTBAND_PRESETS, assignCallNumbers, paginate } from './layout'
@@ -67,19 +67,14 @@ export default function PlaybookPage() {
     if (missing) setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
   }, [missing, setParams])
   const [sheet, setSheet] = useState<'new' | 'export' | null>(null)
-  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [toast, setToast] = useState<ToastMsg | null>(null)
+  const clearToast = useCallback(() => setToast(null), [])
   // Coordinators edit their own side; players and support staff view only.
   const { role, can } = useRole()
   const sides = writableSides(role, 'play')
   const readOnlyReason = (side: Side) => role === 'player'
     ? 'Your coaches draw the plays.'
     : `Only the ${SIDE_LABEL[side].toLowerCase()} staff can change this play.`
-
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), 5000)
-    return () => clearTimeout(t)
-  }, [toast])
 
   const list = useMemo(() => filterPlays(plays ?? [], filter), [plays, filter])
   const tags = useMemo(() => allTags(plays ?? []), [plays])
@@ -88,7 +83,7 @@ export default function PlaybookPage() {
   const remove = async (p: Play) => {
     await deletePlay(p.id)
     if (editing?.id === p.id) setEditing(null)
-    setToast({ text: `Deleted ${p.name}`, undo: () => void savePlay(p) })
+    setToast({ text: `Deleted ${p.name}`, action: { label: 'Undo', run: () => void savePlay(p) } })
   }
   const duplicate = async (p: Play, flip = false) => {
     let copy = duplicatePlay(p, plays ?? [], Date.now(), flip ? '' : ' (copy)')
@@ -109,7 +104,7 @@ export default function PlaybookPage() {
 
   return (
     <>
-      <Wipe k={editing?.id ?? (library ? 'library' : 'book')} />
+      <Wipe k={editing?.id ?? (library ? 'library' : 'book')} skipFirst />
       {editing ? (
         <PlayEditor key={editing.id} play={editing} onClose={() => setEditing(null)}
           readOnly={!can('play', editing.side)} readOnlyReason={readOnlyReason(editing.side)}
@@ -122,7 +117,7 @@ export default function PlaybookPage() {
             {/* header */}
             <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
               <div className="mr-auto">
-                <h1 className="font-display text-6xl md:text-7xl">Playbook</h1>
+                <h1 className={titleCls}>Playbook</h1>
                 <p className="mt-2 flex items-baseline gap-2 text-muted">
                   <span className="font-jersey text-2xl text-ink">{plays?.length ?? 0}</span>
                   <span className="font-semibold">{plays?.length === 1 ? 'play' : 'plays'}</span>
@@ -190,15 +185,7 @@ export default function PlaybookPage() {
         </div>
       )}
 
-      <AnimatePresence>
-        {toast && (
-          <motion.div role="status" initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={spring}
-            className="fixed inset-x-0 bottom-24 z-50 mx-auto flex w-fit max-w-[92vw] items-center gap-3 border-l-4 border-primary bg-ink py-1.5 pl-4 pr-1.5 font-semibold text-bg shadow-xl md:bottom-6">
-            {toast.text}
-            {toast.undo ? <button type="button" className="min-h-10 px-3 font-bold underline" onClick={() => { toast.undo?.(); setToast(null) }}>Undo</button> : <span className="w-2" />}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Toast msg={toast} onDone={clearToast} testId="playbook-toast" />
     </>
   )
 }
@@ -262,7 +249,7 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicat
           <>
             <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setMenu(false)} />
             <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}
-              className={`absolute right-1 z-20 w-52 border border-line border-t-4 border-t-primary bg-surface py-1 shadow-xl ${wall ? 'bottom-14' : 'top-[calc(50%+26px)]'}`} role="menu">
+              className={`absolute right-1 z-20 w-52 slab-shadow border border-line border-t-4 border-t-primary bg-surface py-1 ${wall ? 'bottom-14' : 'top-[calc(50%+26px)]'}`} role="menu">
               <MenuItem onClick={() => { setMenu(false); onDuplicate() }} icon={<Copy className="size-4" />}>Duplicate</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onFlip() }} icon={<FlipHorizontal2 className="size-4" />}>Flipped copy</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onDelete() }} icon={<Trash2 className="size-4" />} danger>Delete</MenuItem>

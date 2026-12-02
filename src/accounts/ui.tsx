@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronLeft, CloudOff, Mail } from 'lucide-react'
+import { Check, ChevronLeft, CloudOff, Mail } from 'lucide-react'
 import { useApp } from '../app/store'
 import { authErrorText, myTeams, openTeam, sendEmailLink, type MyTeam } from '../sync/cloud'
 import { ROLE_LABEL } from '../sync/roles'
@@ -45,20 +45,28 @@ export function AccountPage({ title, sub, children, aside }: { title: string; su
   )
 }
 
+/** Shown on sign-in and join when this copy of the app has no cloud behind it: reassure, then send the coach back to work. */
 export function NotConfigured() {
+  const team = useApp((s) => s.team)
   return (
-    <div className="flex gap-4" data-testid="cloud-off">
-      <CloudOff className="mt-1 shrink-0 text-muted" />
-      <div>
-        <h2 className="font-display text-3xl">Cloud sync is off</h2>
-        <p className="mt-2 text-muted">This copy of the app isn’t connected to a Firebase project, so there’s nothing to sign in to. Everything you do is saved on this device and works offline.</p>
+    <div data-testid="cloud-off">
+      <div className="flex items-center gap-3">
+        <CloudOff className="shrink-0 text-muted" />
+        <h2 className="font-display text-3xl">Sync isn’t switched on</h2>
       </div>
+      <p className="mt-3 text-muted">This copy of the app runs on this device only, so there’s no account to sign in to yet. Nothing is lost:</p>
+      <ul className="mt-3 grid gap-2">
+        {['Everything saves here as you go', 'It all works with no signal on the sideline', 'Staff and your other devices join once sync is on'].map((t) => (
+          <li key={t} className="flex items-start gap-3 font-semibold"><Check size={18} className="mt-0.5 shrink-0 text-primary-text" />{t}</li>
+        ))}
+      </ul>
+      <Slab className="mt-7" onClick={() => goDoc(team ? '/' : '/welcome')}>{team ? `Back to ${team.mascot || team.school}` : 'Set up your program'}</Slab>
     </div>
   )
 }
 
 export function ErrorLine({ children }: { children: ReactNode }) {
-  return <p role="alert" className="mt-4 border-l-4 border-secondary bg-surface-2 py-2 pr-3 pl-3 font-semibold">{children}</p>
+  return <p role="alert" className="mt-4 border-l-4 border-primary bg-surface-2 py-2 pr-3 pl-3 font-semibold">{children}</p>
 }
 
 /** Email link (passwordless) sign-in. `next` is where to land after an email link is opened. */
