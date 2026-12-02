@@ -66,7 +66,7 @@ its sample frames (`THUMB` lines in the data job log) and written a decision int
 
 | Set | Images | Decision |
 | --- | ---: | --- |
-| `jonathan-kerbelis-h8vqg/high-school-football-yyjqo` | 854 | **used**: high-school press-box/sideline film, no broadcast/Hudl/YouTube marks (one scoreboard-camera inset, as in a school's own film) |
+| `jonathan-kerbelis-h8vqg/high-school-football-yyjqo` | 35 | **used**: high-school press-box/sideline film, no broadcast/Hudl/YouTube marks (one scoreboard-camera inset, as in a school's own film) |
 | `checkboxllm/american-football-wo4dt` | 3727 | refused: a sample shows a video player's control bar (screen capture of a stream) |
 | `bronkscottema/football-players-zm06l` (old seed) | | refused: NFL TV broadcast graphics and a social-media watermark |
 | `americanfootballcv/american_football_detector` | | refused: CBS Sports / FOX NFL score bugs |
