@@ -128,10 +128,10 @@ test('a varsity program with older plays gets a one-tap review that keeps the co
   const total = await rows.count()
   expect(total).toBeGreaterThan(25)
   // rename one: the coach's version stays and isn't offered again
-  await page.getByTestId('open-play').filter({ hasText: 'Gun Trips Rt Stick' }).click()
-  await page.getByLabel('Play name').fill('Trips Stick Alert')
+  await page.getByTestId('open-play').filter({ hasText: 'Gun Bunch Rt Stick' }).click()
+  await page.getByLabel('Play name').fill('Bunch Stick Alert')
   await page.getByRole('button', { name: 'Back to playbook' }).click()
-  await expect(page.getByTestId('play-grid')).toContainText('Trips Stick Alert')
+  await expect(page.getByTestId('play-grid')).toContainText('Bunch Stick Alert')
   await expect(page.getByTestId('recommended-hint')).toHaveCount(0)
   await expect(rows).toHaveCount(total)
 })

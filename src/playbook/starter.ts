@@ -31,9 +31,9 @@ const def = (front: string, coverage: string, pressure: string, tier: Tier): Cho
 const OFFENSE: Record<string, Choice[]> = {
   spread: [
     off('gun-trips-rt', 'Inside Zone', 'basic'), off('gun-trey-rt', 'QB Power', 'basic'), off('gun-doubles', 'Jet Sweep', 'basic'),
-    off('gun-doubles', 'Quick', 'basic'), off('gun-trips-rt', 'Stick', 'basic'), off('gun-doubles', 'Curl-Flat', 'basic'),
+    off('gun-doubles', 'Quick', 'basic'), off('gun-bunch-rt', 'Stick', 'basic'), off('gun-doubles', 'Curl-Flat', 'basic'),
     off('gun-trips-rt', 'Bubble Screen', 'basic'), off('gun-doubles', 'Four Verts', 'basic'),
-    off('gun-trips-rt', 'Zone Read', 'jv', 'L'), off('gun-trips-rt', 'Speed Option', 'jv'), off('gun-doubles', 'Mesh', 'jv'),
+    off('gun-yoff-rt', 'Zone Read', 'jv'), off('gun-trey-rt', 'Speed Option', 'jv'), off('gun-doubles', 'Mesh', 'jv'),
     off('gun-doubles', 'Smash', 'jv'), off('gun-doubles', 'RB Screen', 'jv'),
     off('gun-trips-rt', 'Y-Cross', 'varsity'), off('gun-doubles', 'Dagger', 'varsity'), off('gun-trips-rt', 'Flood', 'varsity'), off('empty-trey', 'Shallow', 'varsity'),
   ],
