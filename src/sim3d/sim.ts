@@ -31,7 +31,7 @@ export const BALL_STRIDE = 5
 export const FLAG = { engaged: 1, down: 2, carrier: 4, backpedal: 8, stance: 16, inMotion: 32, passSet: 64, pull: 128 } as const
 export const OL_IDS = ['LT', 'LG', 'C', 'RG', 'RT']
 
-export type SimEventKind = 'motion' | 'snap' | 'handoff' | 'pitch' | 'pass' | 'catch' | 'incomplete' | 'breakup' | 'interception' | 'engage' | 'shed' | 'tackle' | 'touchdown' | 'out' | 'end'
+export type SimEventKind = 'motion' | 'snap' | 'handoff' | 'pitch' | 'pass' | 'catch' | 'incomplete' | 'breakup' | 'interception' | 'read' | 'engage' | 'shed' | 'tackle' | 'touchdown' | 'out' | 'end'
 
 export interface SimEvent {
   t: number
@@ -41,6 +41,10 @@ export interface SimEvent {
   b?: number
   at?: Vec
   dir?: Vec
+  /** 'read' events: the receiver the QB is looking at was open (he throws) / covered (next read) */
+  open?: boolean
+  /** 'read' events: the QB's progression step (0 = primary) */
+  step?: number
 }
 
 export interface SimPlayer {
@@ -83,6 +87,10 @@ export interface SimResult {
   option?: { kind: 'give' | 'keep' | 'pitch'; t: number; read: number }
   /** formation analysis the defensive rules were aligned against */
   formation?: FormationInfo
+  /** man coverage matchups set at the snap: defender -> receiver (player indices) */
+  man: { d: number; r: number }[]
+  /** read-option / speed-option key defender (player index, -1 none), known from the snap */
+  key: number
 }
 
 export interface SimOptions {
@@ -92,6 +100,11 @@ export interface SimOptions {
   maxTime?: number
   /** ball on the left / middle / right hash (defensive alignment uses it) */
   hash?: Hash
+  /** a defender at the catch point can break up / intercept a pass (default off: the sim shows a play as
+   * drawn, it is not a game) */
+  contested?: boolean
+  /** the QB works his progression (drawn `reads`); false: he throws to the primary at the drawn time */
+  progression?: boolean
 }
 
 /** Top speed (yd/s) the no-teleport limiter allows for a position. */
@@ -232,6 +245,10 @@ const HAND_Z = 1.15
  * receiver (on the passer's side of the spot) he catches it. */
 export const CONTEST_R = 0.9
 export const PICK_R = 0.6
+/** QB progression: time on each read, and the window (yd a defender is still away from the catch point
+ * when the ball arrives, if he breaks on the throw) that counts as open */
+export const READ_STEP = 0.45
+export const OPEN_SEP = 1.0
 const GRAVITY_YD = 10.7 // 9.81 m/s² in yards
 
 /** Motion runs at the drawn speed; without one it is a jog (3/4 of the player's top speed). */
@@ -391,6 +408,29 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   let tail = 1.5
   let tackle: SimResult['tackle']
   let result: SimResult['result'] = { kind: 'time', yards: 0 }
+  let readStep = -1, readAt = 0 // QB progression state
+  /** How open a receiver is for a throw now: separation (yd) from the nearest defender at the catch point,
+   * with defenders where they will be; a defender sitting in the throwing lane closes him. */
+  const openness = (i: number) => {
+    const tg = agents[i]
+    let T = 0.5, aim = predict(tg, T)
+    for (let k = 0; k < 3; k++) { T = 0.15 + dist(ball.pos, aim) / 26; aim = predict(tg, T) }
+    const lane = sub(aim, ball.pos)
+    const L = len(lane)
+    let sep = Infinity
+    for (const d of agents) {
+      if (d.team !== 'D' || d.down) continue
+      // the window: how far from the catch point he still is when the ball gets there (he breaks on the
+      // throw after a short reaction)
+      sep = Math.min(sep, dist(d.p, aim) - d.top * 0.85 * Math.max(0, T - 0.3))
+      // underneath droppers in the lane of a line-drive throw (rushers at the line don't count; deep balls go over)
+      if (L > 4 && L < 16 && d.p.y > 2 && d.mode !== 'engaged') {
+        const u = ((d.p.x - ball.pos.x) * lane.x + (d.p.y - ball.pos.y) * lane.y) / (L * L)
+        if (u * L > 3 && u * L < L - 1.5 && Math.abs(((d.p.x - ball.pos.x) * lane.y - (d.p.y - ball.pos.y) * lane.x) / L) < 0.9) sep = Math.min(sep, 0.5)
+      }
+    }
+    return sep
+  }
   let picker = -1 // interceptor (runs the ball back after the whistle tail starts)
   const loose = { vx: 0, vy: 0, vz: 0 } // a dead ball falling / bouncing (incompletions, breakups)
 
@@ -973,9 +1013,36 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
     }
     { const q = qbA(); if (q && holderAgent() === q && q.act?.kind === 'run' && revealT === Infinity && t > 0) revealT = t + 0.25 }
-    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight') {
+    // ---- QB progression: from the drawn throw time he looks at each read in turn and throws to the first one
+    // that is open (separation at the catch point, throwing lane clear); on the last read he throws to the best.
+    let progTo = -1
+    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode === 'held' && ballPath[bpi].kind === 'pass' && (ballPath[bpi].reads?.length ?? 0) > 1 && opts.progression !== false) {
+      const ev = ballPath[bpi]
+      const reads = ev.reads!.map((id) => findIdx('O', id)).filter((i) => i >= 0)
+      if (readStep < 0) { readStep = 0; readAt = t; events.push({ t, kind: 'read', a: ball.holder, b: reads[0], step: 0 }) }
+      const cur = reads[readStep]
+      const sep = openness(cur)
+      if (sep >= OPEN_SEP) progTo = cur
+      else if (t >= readAt + READ_STEP) {
+        if (readStep < reads.length - 1) {
+          events[events.length - 1 - [...events].reverse().findIndex((e) => e.kind === 'read')].open = false
+          readStep++; readAt = t
+          events.push({ t, kind: 'read', a: ball.holder, b: reads[readStep], step: readStep })
+        } else {
+          // nobody came open: the best of them
+          progTo = reads.reduce((b, i) => (openness(i) > openness(b) ? i : b), reads[0])
+        }
+      }
+      if (progTo >= 0) {
+        const last = events[events.length - 1 - [...events].reverse().findIndex((e) => e.kind === 'read')]
+        if (last.b === progTo) last.open = true
+        else { last.open = false; events.push({ t, kind: 'read', a: ball.holder, b: progTo, step: reads.indexOf(progTo), open: true }) }
+      }
+    }
+    const progressing = bpi < ballPath.length && ballPath[bpi].kind === 'pass' && (ballPath[bpi].reads?.length ?? 0) > 1 && ball.mode === 'held' && opts.progression !== false
+    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight' && (!progressing || progTo >= 0)) {
       const ev = ballPath[bpi++]
-      const to = findIdx('O', ev.to)
+      const to = progTo >= 0 ? progTo : findIdx('O', ev.to)
       const from = ball.holder
       if (to >= 0) {
         ball.mode = 'flight'
@@ -1031,7 +1098,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         const tg = agents[ball.target]
         // who else is at the ball: the nearest defender to where it arrives
         let cd = Infinity, cdef: Agent | null = null
-        if (ball.kind === 'pass') for (const d of agents) {
+        if (ball.kind === 'pass' && opts.contested) for (const d of agents) {
           if (d.team !== 'D' || d.down || d.mode === 'engaged') continue
           const dd = dist(d.p, ball.aim)
           if (dd < cd) { cd = dd; cdef = d }
@@ -1384,6 +1451,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   const frameCount = f
   return {
     players, offense, defense, dt: DT, tStart, tEnd: tStart + (frameCount - 1) * DT, frameCount,
+    man: [...manOf.entries()].map(([d, r]) => ({ d, r })), key: readDef >= 0 ? readDef : pitchKey,
     frames: framesBuf.slice(0, frameCount * n * STRIDE), ball: ballBuf.slice(0, frameCount * BALL_STRIDE),
     events, tackle, result, los,
     blocks, read: { run: runKey, passRevealT }, option, formation: info,

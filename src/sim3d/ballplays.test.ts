@@ -11,17 +11,24 @@ import { buildDefense } from '../playbook/library/defense'
 import { BALL_STRIDE, CONTEST_R, STRIDE, simulate } from './sim'
 
 const stamp = (p: Omit<Play, 'id' | 'createdAt' | 'updatedAt'>, id: string) => ({ ...p, id, createdAt: 0, updatedAt: 0 }) as Play
-const run = (o: Omit<Play, 'id' | 'createdAt' | 'updatedAt'>, coverage = 'c3s') => {
+const run = (o: Omit<Play, 'id' | 'createdAt' | 'updatedAt'>, coverage = 'c3s', contested = true) => {
   const off = stamp(o, 'o')
   const def: DefenseCall = { front: '43-over', coverage, pressure: 'none' }
-  return simulate(off, stamp(buildDefense(def, off), 'd'))
+  return simulate(off, stamp(buildDefense(def, off), 'd'), { contested, progression: !contested })
 }
 const pos = (sim: ReturnType<typeof simulate>, i: number, t: number) => {
   const f = Math.round((t - sim.tStart) / sim.dt), n = sim.players.length
   return { x: sim.frames[(f * n + i) * STRIDE], y: sim.frames[(f * n + i) * STRIDE + 1] }
 }
 
-describe('plays on the ball', () => {
+describe('plays on the ball (contested catches: an opt-in sim option)', () => {
+  it('off by default: a play runs as drawn, nobody breaks up a pass', () => {
+    for (const e of OFFENSE_CATALOG) {
+      const sim = run(offenseById(e.id)!, 'c3s', false)
+      expect(sim.events.some((x) => x.kind === 'breakup' || x.kind === 'interception')).toBe(false)
+    }
+  }, 60_000)
+
   it('a defender at the catch point breaks it up: incomplete, the ball pops off and falls to the turf', () => {
     const sim = run(offenseById('off:gun-doubles:Dagger:R')!, 'c3s')
     const bu = sim.events.find((e) => e.kind === 'breakup')!
@@ -93,5 +100,45 @@ describe('defense vs pre-snap motion', () => {
       const v = Math.hypot(sim.frames[(f * n + i) * STRIDE] - sim.frames[((f - 1) * n + i) * STRIDE], sim.frames[(f * n + i) * STRIDE + 1] - sim.frames[((f - 1) * n + i) * STRIDE + 1]) / sim.dt
       expect(v).toBeLessThan(9.5)
     }
+  })
+})
+
+describe('the QB reads the defense (progression)', () => {
+  const reads = (id: string, coverage: string) => {
+    const sim = run(offenseById(id)!, coverage, false)
+    const looks = sim.events.filter((e) => e.kind === 'read')
+    return { sim, ids: looks.map((e) => sim.players[e.b!].id), target: sim.players[sim.events.find((e) => e.kind === 'pass')!.b!].id }
+  }
+  it('Curl/Flat: the curl/flat defender takes the curl in Cover 3 (throw the flat); Cover 2 leaves the curl open', () => {
+    const c3 = reads('off:gun-doubles:Curl-Flat:R', 'c3s')
+    const c2 = reads('off:gun-doubles:Curl-Flat:R', 'c2')
+    expect(c3.ids.length).toBeGreaterThan(1)
+    expect(c3.target).not.toBe(c3.ids[0])
+    expect(c2.ids).toEqual([c2.target])
+  })
+  it('the throw goes to the read he saw open, on time, and every look is recorded in order', () => {
+    for (const e of OFFENSE_CATALOG) {
+      const sim = run(offenseById(e.id)!, 'c3s', false)
+      const pass = sim.events.find((x) => x.kind === 'pass')
+      const looks = sim.events.filter((x) => x.kind === 'read')
+      if (!pass || !looks.length) continue
+      expect(looks.map((l) => l.step)).toEqual([...looks.map((l) => l.step)].sort((a, b) => (a ?? 0) - (b ?? 0)))
+      const last = looks[looks.length - 1]
+      expect(last.b).toBe(pass.b)
+      expect(last.open).toBe(true)
+      for (const l of looks.slice(0, -1)) expect(l.open).toBe(false)
+      const drawn = sim.offense.ballPath!.find((b) => b.kind === 'pass')!.t
+      expect(looks[0].t).toBeCloseTo(drawn, 1)
+      expect(pass.t - looks[0].t).toBeLessThan(0.5 * looks.length + 0.05)
+    }
+  })
+  it('without a progression (coach-drawn plays) he throws to the drawn receiver at the drawn time', () => {
+    const base = offenseById('off:gun-doubles:Curl-Flat:R')!
+    const drawn = { ...base, ballPath: base.ballPath!.map((b) => ({ ...b, reads: undefined })) }
+    const sim = run(drawn, 'c3s', false)
+    const pass = sim.events.find((x) => x.kind === 'pass')!
+    const bp = drawn.ballPath.find((b) => b.kind === 'pass')!
+    expect(sim.players[pass.b!].id).toBe(bp.to)
+    expect(pass.t).toBeCloseTo(bp.t, 1)
   })
 })

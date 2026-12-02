@@ -405,7 +405,7 @@ const throwT = (c: Ctx, steps: 1 | 3 | 5, hitch = 0) => Math.round(((c.under ? {
 const strongRec = (c: Ctx) => c.f.rec[c.f.strength].map((r) => c.get(r.id)!).filter((q) => !c.f.backs.some((b) => b.id === q.id))
 const weakRec = (c: Ctx) => c.f.rec[-c.f.strength].map((r) => c.get(r.id)!).filter((q) => !c.f.backs.some((b) => b.id === q.id))
 
-function passPlay(c: Ctx, target: PlayPlayer, steps: 1 | 3 | 5, hitch: number, notes: string, backsIn = true) {
+function passPlay(c: Ctx, target: PlayPlayer, steps: 1 | 3 | 5, hitch: number, notes: string, backsIn = true, prog: (PlayPlayer | undefined | null)[] = []) {
   drop(c, steps)
   if (c.tail && !c.tail.actions.length) {
     if (backsIn) blk(c.tail, 'pass', [v(c.tail.at.x, c.tail.at.y + 0.4)])
@@ -413,7 +413,9 @@ function passPlay(c: Ctx, target: PlayPlayer, steps: 1 | 3 | 5, hitch: number, n
   }
   if (c.up && !c.up.actions.length) blk(c.up, 'pass', [v(c.up.at.x, c.up.at.y + 0.4)])
   for (const q of c.pl) if (!q.actions.length && !OLS.includes(q.id) && q.id !== 'QB') rt(q, R.go(q))
-  return { ballPath: [...snapOnly(), { from: 'QB', to: target.id, t: throwT(c, steps, hitch), kind: 'pass' as const }], notes, type: 'pass' as const }
+  // the progression: primary first, then the rest in order (receivers only, no duplicates)
+  const reads = [target, ...prog].filter((q, i, a): q is PlayPlayer => !!q && q.actions[0]?.kind === 'route' && a.findIndex((x) => x?.id === q.id) === i).map((q) => q.id)
+  return { ballPath: [...snapOnly(), { from: 'QB', to: target.id, t: throwT(c, steps, hitch), kind: 'pass' as const, ...(reads.length > 1 ? { reads } : {}) }], notes, type: 'pass' as const }
 }
 
 // ---------------------------------------------------------------- pass concepts
@@ -423,7 +425,7 @@ const QUICK: Gen = (c) => {
   const S = strongRec(c), W = weakRec(c)
   for (const side of [S, W]) side.forEach((q, i) => rt(q, i === 0 ? R.slant(q) : R.hitch(q)))
   const tgt = W[0] ?? S[0]
-  return tgt ? passPlay(c, tgt, 3, -0.1, 'Quick game: slants outside, hitches inside. Throw the slant on rhythm off the third step.') : null
+  return tgt ? passPlay(c, tgt, 3, -0.1, 'Quick game: slants outside, hitches inside. Throw the slant on rhythm off the third step.', true, [W[1], S[0], S[1]]) : null
 }
 
 const FOUR_VERTS: Gen = (c) => {
@@ -433,7 +435,7 @@ const FOUR_VERTS: Gen = (c) => {
   for (const side of [S, W]) side.forEach((q, i) => rt(q, i === 0 ? R.go(q) : R.seam(q), 'curve'))
   if (c.tail) rt(c.tail, R.check(c.tail, c.f.strength), 'curve')
   const seam = S[1] ?? W[1]
-  return passPlay(c, seam, 5, 0.25, 'Four verticals: outside go routes, inside seams bend to the hashes. Read the middle safety: throw the seam away from him.', false)
+  return passPlay(c, seam, 5, 0.25, 'Four verticals: outside go routes, inside seams bend to the hashes. Read the middle safety: throw the seam away from him.', false, [W[1], S[0], W[0], c.tail])
 }
 
 const MESH: Gen = (c) => {
@@ -445,7 +447,7 @@ const MESH: Gen = (c) => {
   rt(b, [v(b.at.x + ins(b) * 1.5, 5.5), v(b.at.x + ins(b) * 16, 7)])
   for (const q of [...S, ...W]) if (!q.actions.length) rt(q, Math.abs(q.at.x) > 15 ? R.corner(q) : R.sit(q))
   if (c.tail) rt(c.tail, R.swing(c.tail, c.f.strength), 'curve')
-  return passPlay(c, a, 3, 0.55, 'Mesh: two shallow crossers rub at 5-6 yards, corner over the top, back swings. Throw the crosser running away from man coverage.', false)
+  return passPlay(c, a, 3, 0.55, 'Mesh: two shallow crossers rub at 5-6 yards, corner over the top, back swings. Throw the crosser running away from man coverage.', false, [b, c.tail])
 }
 
 const SMASH: Gen = (c) => {
@@ -455,7 +457,7 @@ const SMASH: Gen = (c) => {
   for (const side of [S, W]) {
     side.forEach((q, i) => rt(q, i === 0 ? R.hitch(q) : i === 1 ? R.corner(q) : R.sit(q)))
   }
-  return passPlay(c, S[1], 5, 0.2, 'Smash: #1 hitch at 5, #2 corner at 10-12. High-low the corner: he sinks = hitch, he squats = corner.')
+  return passPlay(c, S[1], 5, 0.2, 'Smash: #1 hitch at 5, #2 corner at 10-12. High-low the corner: he sinks = hitch, he squats = corner.', true, [S[0], W[0]])
 }
 
 const FLOOD: Gen = (c) => {
@@ -467,7 +469,7 @@ const FLOOD: Gen = (c) => {
   const third = S[2] ?? c.tail
   if (third) rt(third, R.flat(third), 'curve')
   for (const q of weakRec(c)) rt(q, R.dig(q))
-  return passPlay(c, S[1], 5, 0.4, 'Flood: three levels to one side: go clears, #2 runs the deep out, #3 the flat. Read high to low.')
+  return passPlay(c, S[1], 5, 0.4, 'Flood: three levels to one side: go clears, #2 runs the deep out, #3 the flat. Read high to low.', true, [third, S[0]])
 }
 
 const STICK: Gen = (c) => {
@@ -480,7 +482,7 @@ const STICK: Gen = (c) => {
   const flatMan = S.length >= 3 ? S[1] : c.tail
   if (flatMan) rt(flatMan, R.flat(flatMan), 'curve')
   for (const q of weakRec(c)) rt(q, R.slant(q))
-  return passPlay(c, stickMan, 3, 0.05, 'Stick: #1 clears with a fade, the stick sits at 6 facing the QB, the flat stretches the curl/flat defender.')
+  return passPlay(c, stickMan, 3, 0.05, 'Stick: #1 clears with a fade, the stick sits at 6 facing the QB, the flat stretches the curl/flat defender.', true, [flatMan, weakRec(c)[0]])
 }
 
 const CURL_FLAT: Gen = (c) => {
@@ -491,7 +493,7 @@ const CURL_FLAT: Gen = (c) => {
   const flat = S[1] ?? c.tail
   if (flat) rt(flat, R.flat(flat), 'curve')
   for (const q of weakRec(c)) rt(q, R.curl(q))
-  return passPlay(c, S[0], 5, 0.2, 'Curl / flat: curl at 12 back to 10, flat underneath. Read the curl/flat defender.')
+  return passPlay(c, S[0], 5, 0.2, 'Curl / flat: curl at 12 back to 10, flat underneath. Read the curl/flat defender.', true, [flat, weakRec(c)[0]])
 }
 
 const DAGGER: Gen = (c) => {
@@ -501,7 +503,7 @@ const DAGGER: Gen = (c) => {
   rt(S[1], R.seam(S[1]), 'curve')
   rt(S[0], R.dig(S[0]))
   for (const q of weakRec(c)) rt(q, R.post(q))
-  return passPlay(c, S[0], 5, 0.75, 'Dagger: the seam clears the safety, the dig comes in behind the backers at 14-15 yards.')
+  return passPlay(c, S[0], 5, 0.75, 'Dagger: the seam clears the safety, the dig comes in behind the backers at 14-15 yards.', true, [S[1], weakRec(c)[0]])
 }
 
 const Y_CROSS: Gen = (c) => {
@@ -510,7 +512,7 @@ const Y_CROSS: Gen = (c) => {
   protect(c, c.tail ? [c.tail] : [])
   rt(y, R.cross(y))
   for (const q of [...strongRec(c), ...weakRec(c)]) if (q !== y) rt(q, Math.sign(q.at.x) === Math.sign(y.at.x) ? R.post(q) : R.go(q))
-  return passPlay(c, y, 5, 0.95, 'Y-cross: the Y runs a deep cross at 18 under the post; backside go clears the other half.')
+  return passPlay(c, y, 5, 0.95, 'Y-cross: the Y runs a deep cross at 18 under the post; backside go clears the other half.', true, [...strongRec(c), ...weakRec(c)].filter((q) => q !== y))
 }
 
 const SHALLOW: Gen = (c) => {
@@ -522,7 +524,7 @@ const SHALLOW: Gen = (c) => {
   const dig = W[W.length - 1]
   rt(dig, [v(dig.at.x, 12), v(dig.at.x + ins(dig) * 12, 12.5)])
   for (const q of [...S, ...W]) if (!q.actions.length) rt(q, R.go(q))
-  return passPlay(c, sh, 3, 0.45, 'Shallow cross: the shallow at 2 yards under, the dig at 12 behind the backers, go routes clear.')
+  return passPlay(c, sh, 3, 0.45, 'Shallow cross: the shallow at 2 yards under, the dig at 12 behind the backers, go routes clear.', true, [dig, ...S, ...W])
 }
 
 const PA_BOOT: Gen = (c) => {
@@ -546,7 +548,7 @@ const PA_BOOT: Gen = (c) => {
     if (r === c.up) { blk(r, 'kick', [v(bootSide * 2, -2.5), v(bootSide * 5, -1.5)]); continue }
     rt(r, Math.sign(r.at.x) === bootSide ? R.corner(r) : R.post(r))
   }
-  return { ballPath: [...snapOnly(), { from: 'QB', to: drag!.id, t: 2.3, kind: 'pass' }], notes: 'Play-action boot: zone run action one way, QB fakes and boots the other way; the drag comes across to the flat, corner over the top.', type: 'pass' }
+  return { ballPath: [...snapOnly(), { from: 'QB', to: drag!.id, t: 2.3, kind: 'pass', reads: [drag!.id, ...c.pl.filter((r) => r.actions[0]?.kind === 'route' && Math.sign(r.at.x) === bootSide && r !== drag).map((r) => r.id)] }], notes: 'Play-action boot: zone run action one way, QB fakes and boots the other way; the drag comes across to the flat, corner over the top.', type: 'pass' }
 }
 
 const BUBBLE: Gen = (c) => {

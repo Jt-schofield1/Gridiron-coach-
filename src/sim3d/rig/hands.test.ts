@@ -115,7 +115,7 @@ describe('hands on the ball', () => {
 describe('hands on the ball: pitches, catches, breakups', () => {
   const runCov = (id: string, coverage: string) => {
     const o = stamp(offenseById(id)!, 'o')
-    return simulate(o, stamp(buildDefense({ ...DEF, coverage }, o), 'd'))
+    return simulate(o, stamp(buildDefense({ ...DEF, coverage }, o), 'd'), { contested: true, progression: false })
   }
   const plansOf = (sim: SimResult) => timeline(sim)
   const near = (plans: { t: number; p: BallPlan }[], t: number) => plans.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).p
