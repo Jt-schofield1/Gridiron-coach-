@@ -67,7 +67,7 @@ jobs:
           if [ "$rc" = 3 ]; then echo "::notice title=Still running::the Kaggle kernel has not finished; run collect again later"; exit 0; fi
           exit $rc
       - uses: actions/upload-artifact@v4
-        if: inputs.mode == 'collect'
+        if: always() && inputs.mode == 'collect'  # a failed kernel's log is what you need most
         with: { name: 'detector-finetune-${{ github.run_id }}', path: /tmp/out/, retention-days: 30, if-no-files-found: ignore }
 
   smoke:

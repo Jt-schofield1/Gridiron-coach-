@@ -187,6 +187,8 @@ def collect(a: argparse.Namespace) -> int:
             pass
         lines = [ln for ln in text.splitlines() if keep.search(ln) and not ln.startswith("THUMB")]
         print("\n".join(lines[-150:]))
+        if st == "failed":  # the filter can hide the reason (a SystemExit message, a pip error): show the raw end too
+            print("--- last 60 log lines ---\n" + "\n".join(text.splitlines()[-60:]))
     if st == "failed":
         print(f"::error title=Kaggle kernel failed::{raw}")
         return 1
