@@ -48,11 +48,34 @@ def username() -> str:
     return u
 
 
+def kaggle_env() -> dict[str, str]:
+    """The environment for the CLI. Kaggle's newer API tokens (KGAT_...) are not legacy keys: the CLI only
+    accepts them as KAGGLE_API_TOKEN, so a token stored as KAGGLE_KEY is passed on under that name too."""
+    env = dict(os.environ)
+    if env.get("KAGGLE_KEY", "").startswith("KGAT_") and not env.get("KAGGLE_API_TOKEN"):
+        env["KAGGLE_API_TOKEN"] = env["KAGGLE_KEY"]
+    return env
+
+
 def kaggle(*args: str, check: bool = False) -> subprocess.CompletedProcess:
     exe = shutil.which("kaggle")
     if not exe:
         raise SystemExit("the Kaggle CLI is not installed: pip install kaggle==2.2.5 six")
-    return subprocess.run([exe, *args], capture_output=True, text=True, check=check)
+    return subprocess.run([exe, *args], capture_output=True, text=True, check=check, env=kaggle_env())
+
+
+def check_auth() -> bool:
+    """One cheap authenticated call, so a rejected key fails with a clear message before anything is uploaded."""
+    r = kaggle("kernels", "list", "--mine", "--page-size", "1")
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode == 0 and not re.search(r"authentication required|401|unauthori", out, re.I):
+        return True
+    kind = "a new-style API token (KGAT_...)" if os.environ.get("KAGGLE_KEY", "").startswith("KGAT_") else "a legacy API key"
+    print(f"::error title=Kaggle rejected the credentials::KAGGLE_KEY looks like {kind} for user "
+          f"'{os.environ.get('KAGGLE_USERNAME', '?')}' and Kaggle refused it. Create a new token at "
+          "kaggle.com/settings/api and update the KAGGLE_KEY (and KAGGLE_USERNAME) repository secrets.")
+    print(out.splitlines()[0] if out else f"exit {r.returncode}")
+    return False
 
 
 def fill(template: Path, user: str) -> str:
@@ -78,6 +101,8 @@ def push(a: argparse.Namespace) -> int:
               "run": a.run or time.strftime("%Y%m%d-%H%M"), "commit": a.commit or git_head()}
     print("params: " + json.dumps(params))
     ds = f"{user}/{DATASET}"
+    if not check_auth():
+        return 1
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp) / "ds"
         d.mkdir()

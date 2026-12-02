@@ -38,3 +38,25 @@ def test_state_parsing(monkeypatch):
                        ('someone/x has status "cancelAcknowledged"', "failed")]:
         monkeypatch.setattr(L, "kaggle", fake(text))
         assert L.state()[0] == want, text
+
+
+def test_new_style_token_in_kaggle_key_is_passed_as_api_token(monkeypatch):
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+    monkeypatch.setenv("KAGGLE_KEY", "KGAT_abc")
+    assert L.kaggle_env()["KAGGLE_API_TOKEN"] == "KGAT_abc"
+    monkeypatch.setenv("KAGGLE_KEY", "0123abcd")
+    assert "KAGGLE_API_TOKEN" not in L.kaggle_env()
+
+
+def test_rejected_credentials_stop_the_push(monkeypatch, capsys):
+    monkeypatch.setenv("KAGGLE_USERNAME", "someone")
+    monkeypatch.setenv("KAGGLE_KEY", "0123abcd")
+    calls = []
+    def fake(*a, **k):
+        calls.append(a)
+        return subprocess.CompletedProcess(a, 1, "Authentication required to call the Kaggle API.", "")
+    monkeypatch.setattr(L, "kaggle", fake)
+    assert L.main(["push"]) == 1
+    assert calls == [("kernels", "list", "--mine", "--page-size", "1")]
+    out = capsys.readouterr().out
+    assert "Kaggle rejected the credentials" in out and "0123abcd" not in out
