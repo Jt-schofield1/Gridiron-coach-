@@ -153,7 +153,7 @@ test('play editor: plain-language timing and lengths, flip with Undo, rename and
   const b = (await rb.boundingBox())!
   await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
   const panel = page.getByRole('complementary', { name: 'Play details' })
-  await expect(panel.getByText('When he goes').first()).toBeVisible()
+  await expect(panel.getByText('When to start').first()).toBeVisible()
   const when = panel.getByRole('radiogroup', { name: 'When RB goes' }).first()
   await expect(when.getByRole('radio', { name: 'At the snap' })).toBeVisible()
   await expect(panel.getByText(/\d+ yd/).first()).toBeVisible()

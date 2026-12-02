@@ -800,7 +800,7 @@ function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove, onCl
                 )}
                 {a.kind !== 'motion' && (
                   <div className="mt-2 text-sm" onClick={(e) => e.stopPropagation()}>
-                    <span className="mb-1 block font-semibold">When he goes</span>
+                    <span className="mb-1 block font-semibold">When to start</span>
                     <Segmented label={`When ${pl.pos} goes`} value={startKey(a.t0)} options={startOptions(a.t0)}
                       onChange={(v) => upAction(i, (x) => { const n = { ...x }; if (v === 'snap') delete n.t0; else n.t0 = Number(v); return n })} />
                     <p className="mt-1 text-muted" data-testid="start-explain">{startExplain(a)}</p>

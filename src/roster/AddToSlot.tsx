@@ -24,7 +24,7 @@ export function AddToSlot({ slot, side, level, players, charts, onPick, onClose 
   const inLevel = players.some((p) => p.level === level)
   const none = !fits.length && !rest.length
   return (
-    <Modal title={`Add a player at ${slot}`} heading={<h2 className="min-w-0 flex-1 truncate font-display text-4xl">Add at {slot}</h2>} onClose={onClose} testId="add-to-slot">
+    <Modal title={`Add a player to ${slot}`} heading={<h2 className="min-w-0 flex-1 truncate font-display text-4xl">Add to {slot}</h2>} onClose={onClose} testId="add-to-slot">
       <label className="relative block">
         <Search className="pointer-events-none absolute left-0.5 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
         <input ref={input} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name or number"
