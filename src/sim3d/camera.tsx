@@ -5,12 +5,13 @@ import * as THREE from 'three'
 import { sampleBall } from './sim'
 import { useScene } from './context'
 
-export type CameraPreset = 'sideline' | 'endzone' | 'all22' | 'broadcast' | 'eyes' | 'free' | 'custom'
+export type CameraPreset = 'coach' | 'sideline' | 'endzone' | 'all22' | 'broadcast' | 'eyes' | 'free' | 'custom'
 
 /** A fixed camera (sim yards: x lateral, y downfield, h up), for docs / tests. */
 export interface CustomCam { pos: [number, number, number]; look: [number, number, number]; fov?: number }
 
 export const CAMERA_PRESETS: { id: CameraPreset; label: string }[] = [
+  { id: 'coach', label: 'Close' },
   { id: 'broadcast', label: 'Broadcast' },
   { id: 'sideline', label: 'Sideline' },
   { id: 'endzone', label: 'End zone' },
@@ -57,6 +58,13 @@ export function CameraRig({ preset, subject, custom }: { preset: CameraPreset; s
         tp.set(31, 2.1, F.z + 7)
         tl.set(F.x * 0.6, 1.0, F.z - 1)
         fov = 40
+        break
+      case 'coach':
+        // the default: just behind and above the offense, close enough to see the snap, the mesh,
+        // hands on blocks and footwork; follows the ball
+        tp.set(F.x * 0.6 + 3, 4.2, F.z + 12)
+        tl.set(F.x * 0.85, 0.6, F.z - 1.5)
+        fov = 34
         break
       case 'broadcast':
         tp.set(58, 24, F.z + 3)

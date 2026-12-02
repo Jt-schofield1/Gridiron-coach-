@@ -27,8 +27,15 @@ export interface RootOverride {
   q: THREE.Quaternion
 }
 
+/** Ball pose set by the athletes' hands (snap, two-hand carry, mesh, tuck); `on` = use it this frame. */
+export interface BallPose {
+  on: boolean
+  m: THREE.Matrix4
+}
+
 export interface SceneShared {
   sim: SimResult
+  ballPose: BallPose
   pb: Playback
   rig: RigOut[]
   overrides: Map<number, RootOverride>

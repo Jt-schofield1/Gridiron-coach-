@@ -15,6 +15,7 @@ import { useApp } from '../app/store'
 import { buildDefense } from '../playbook/library'
 import type { DefenseCall, Play, Vec } from '../playbook/model'
 import { Button, Chip, Jersey, Panel, Segmented, Slab } from '../ui/kit'
+import { ReadsLayer, readCaption } from './reads'
 import { describeAssignment, quizScore, quizTarget } from './assign'
 import { Athletes } from './athletes'
 import { Ball } from './ball'
@@ -179,13 +180,15 @@ function ScoreBug({ play, opp, t, result }: { play: Play; opp: Play; t: number; 
 function Timeline({ sim, t, onScrub }: { sim: SimResult; t: number; onScrub: (t: number) => void }) {
   const span = sim.tEnd - sim.tStart
   const pct = (v: number) => `${((v - sim.tStart) / span) * 100}%`
-  const marks = sim.events.filter((e) => ['snap', 'handoff', 'pitch', 'pass', 'catch', 'tackle', 'touchdown', 'incomplete'].includes(e.kind))
+  const broken = sim.events.some((e) => e.kind === 'breakup')
+  const marks = sim.events.filter((e) => ['snap', 'handoff', 'pitch', 'pass', 'catch', 'tackle', 'touchdown', 'incomplete', 'breakup', 'interception'].includes(e.kind) && !(broken && e.kind === 'incomplete'))
+  const label = (k: string) => k === 'touchdown' ? 'TD' : k === 'interception' ? 'INT' : k === 'breakup' ? 'Broken up' : k[0].toUpperCase() + k.slice(1)
   return (
-    <div className="relative min-w-0 flex-1">
+    <div className="relative min-w-[18rem] flex-1">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-4">
         {marks.map((e, i) => (
           <span key={i} className="absolute -translate-x-1/2 text-xs font-semibold text-muted" style={{ left: pct(e.t) }}>
-            {e.kind === 'touchdown' ? 'TD' : e.kind[0].toUpperCase() + e.kind.slice(1)}
+            {label(e.kind)}
           </span>
         ))}
       </div>
@@ -227,7 +230,7 @@ function Overlay({ children }: { children: ReactNode }) {
 
 // ------------------------------------------------------------------ page
 
-export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'broadcast', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
+export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'coach', autoPlay = true, onClose, apiRef, showFps, initialDefense }: Sim3DPageProps) {
   const scheme = useApp((s) => s.team?.defense)
   const isOffense = play.side === 'O'
   // "Run it against": offensive plays default to the team's base defense from onboarding
@@ -249,6 +252,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const [speed, setSpeed] = useState<SpeedId>('1')
   const [uiT, setUiT] = useState(sim.tStart)
   const [allRoutes, setAllRoutes] = useState(false)
+  const [showReads, setShowReads] = useState(true)
+  const [showCoverage, setShowCoverage] = useState<boolean | null>(null)
   const [quiz, setQuiz] = useState<Quiz | null>(null)
   const [dpr, setDpr] = useState<[number, number]>([1, 2])
   // Lite mode for devices that can't keep up (software WebGL, weak GPUs): no crowd, no shadows, 1x pixels.
@@ -262,7 +267,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
   const pb = useRef<Playback>({ t: sim.tStart, playing: autoPlay, speed: 1, jumped: true }).current
   const rig = useMemo<RigOut[]>(() => sim.players.map(() => ({ head: new THREE.Vector3(), forward: new THREE.Vector3(0, 0, -1), chest: new THREE.Vector3(), ball: new THREE.Matrix4(), root: new THREE.Vector3() })), [sim])
   const overrides = useMemo(() => new Map<number, RootOverride>(), [])
-  const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion }), [sim, pb, rig, overrides, reducedMotion])
+  const ballPose = useMemo(() => ({ on: false, m: new THREE.Matrix4() }), [])
+  const shared = useMemo<SceneShared>(() => ({ sim, pb, rig, overrides, reducedMotion, ballPose }), [sim, pb, rig, overrides, reducedMotion, ballPose])
 
   useEffect(() => { pb.t = sim.tStart; pb.jumped = true; setUiT(sim.tStart); setSelected(-1); setQuiz(null) }, [sim, pb])
   useEffect(() => { pb.playing = playing }, [playing, pb])
@@ -333,7 +339,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
     const r = sim.result
     const y = Math.round(r.yards)
     if (r.kind === 'touchdown') return 'Touchdown'
-    if (r.kind === 'incomplete') return 'Incomplete'
+    if (r.kind === 'interception') return 'Intercepted'
+    if (r.kind === 'incomplete') return sim.events.some((e) => e.kind === 'breakup') ? 'Pass broken up' : 'Incomplete'
     if (r.kind === 'out') return `Out of bounds, ${y >= 0 ? '+' : ''}${y}`
     if (r.kind === 'tackle') return `Tackle, ${y >= 0 ? '+' : ''}${y} yds`
     return null
@@ -349,6 +356,9 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
     return selected >= 0 ? [selected] : []
   }, [quiz, allRoutes, selected, sim])
   const opp = homeTeam === 'O' ? sim.defense : sim.offense
+  // coverage layer: on by default when you're looking at it from the defense's side
+  const coverageOn = showCoverage ?? homeTeam === 'D'
+  const caption = useMemo(() => readCaption(sim, uiT), [sim, uiT])
 
   return (
     <div className="relative h-full min-h-[560px] w-full touch-none select-none overflow-hidden bg-ink">
@@ -385,6 +395,7 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
             onPick={quiz ? undefined : (i) => setSelected((s) => (s === i ? -1 : i))} />
           <Ball />
           <Routes sim={sim} players={routePlayers} emphasis={selected} />
+          {!quiz && <ReadsLayer t={uiT} reads={showReads} coverage={coverageOn} />}
           {quiz?.phase === 'ask' && <QuizGround onPoint={(v) => setQuiz((q) => (q && q.phase === 'ask' ? { ...q, guess: v } : q))} />}
           {quiz && quiz.phase !== 'armed' && <QuizMarkers guess={quiz.guess} answer={quiz.phase === 'reveal' ? quiz.answer : null} color={hex(colors.raw1)} />}
           <CameraRig preset={preset} subject={subject} custom={customCam} />
@@ -467,6 +478,12 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           ) : null}
         </div>
 
+        {/* reads, in plain words, as the play unfolds */}
+        {showReads && !quiz && caption.length > 0 && (
+          <Panel className="pointer-events-none mb-2 max-w-md self-start p-2 text-sm shadow-xl" aria-live="polite">
+            {caption.map((l, i) => <div key={i} className={i === caption.length - 1 ? 'font-semibold' : 'text-muted'}>{l}</div>)}
+          </Panel>
+        )}
         {/* bottom: transport */}
         <Panel className="pointer-events-auto flex flex-wrap items-center gap-x-4 gap-y-2 p-2 shadow-xl sm:p-3">
           <Slab onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} className="min-w-16 px-5">
@@ -476,6 +493,8 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'b
           <Timeline sim={sim} t={uiT} onScrub={(t) => { setPlaying(false); seek(t) }} />
           <Segmented label="Speed" value={speed} onChange={setSpeed} options={SPEEDS.map((s) => ({ id: s, label: `${s}×` }))} />
           <Chip on={allRoutes} onClick={() => setAllRoutes((v) => !v)}>All routes</Chip>
+          <Chip on={showReads} onClick={() => setShowReads((v) => !v)}>Reads</Chip>
+          <Chip on={coverageOn} onClick={() => setShowCoverage(!coverageOn)}>Coverage</Chip>
           {showFps && <span className="font-jersey text-sm text-muted tabular-nums">{Math.round(fpsShown)} fps</span>}
         </Panel>
       </Overlay>

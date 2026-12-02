@@ -1,4 +1,5 @@
 import type { Vec } from '../playbook/model'
+import { samplePath } from '../playbook/geometry'
 
 /** A polyline with cumulative arc-length, used for every path in the sim. */
 export interface Poly {
@@ -18,41 +19,12 @@ export function wrapAngle(a: number): number {
   return a
 }
 
-/** Centripetal Catmull-Rom through all control points (passes through each one). */
-export function catmullRom(ctrl: Vec[], samplesPerSeg = 12): Vec[] {
-  if (ctrl.length < 3) return ctrl.map((p) => ({ ...p }))
-  const out: Vec[] = [{ ...ctrl[0] }]
-  const n = ctrl.length
-  const kt = (a: Vec, b: Vec) => Math.max(1e-4, Math.sqrt(dist(a, b)))
-  for (let i = 0; i < n - 1; i++) {
-    const p1 = ctrl[i]
-    const p2 = ctrl[i + 1]
-    // phantom end points mirror the neighbouring segment
-    const p0 = i > 0 ? ctrl[i - 1] : { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y }
-    const p3 = i + 2 < n ? ctrl[i + 2] : { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y }
-    const t0 = 0
-    const t1 = t0 + kt(p0, p1)
-    const t2 = t1 + kt(p1, p2)
-    const t3 = t2 + kt(p2, p3)
-    for (let k = 1; k <= samplesPerSeg; k++) {
-      if (k === samplesPerSeg) { out.push({ ...p2 }); break }
-      const t = t1 + ((t2 - t1) * k) / samplesPerSeg
-      const lerp = (a: Vec, b: Vec, ta: number, tb: number): Vec => {
-        const w = (t - ta) / (tb - ta)
-        return { x: a.x + (b.x - a.x) * w, y: a.y + (b.y - a.y) * w }
-      }
-      const A1 = lerp(p0, p1, t0, t1), A2 = lerp(p1, p2, t1, t2), A3 = lerp(p2, p3, t2, t3)
-      const B1 = lerp(A1, A2, t0, t2), B2 = lerp(A2, A3, t1, t3)
-      out.push(lerp(B1, B2, t1, t2))
-    }
-  }
-  return out
-}
-
 /** Build a path from a start position through the action's points. */
 export function buildPoly(start: Vec, points: Vec[], style: 'sharp' | 'curve' = 'sharp'): Poly {
   const ctrl = [start, ...points].filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > 1e-6)
-  const pts = style === 'curve' ? catmullRom(ctrl) : ctrl.map((p) => ({ ...p }))
+  // Curves are sampled with the 2D diagram's own spline (geometry.ts samplePath), so the sim runs
+  // exactly the curve the coach drew and sees, not a different spline through the same points.
+  const pts = style === 'curve' ? samplePath(ctrl, 'curve', 12).map((p) => ({ ...p })) : ctrl.map((p) => ({ ...p }))
   const cum = [0]
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]))
   const corners: Poly['corners'] = []

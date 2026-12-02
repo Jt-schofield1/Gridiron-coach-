@@ -127,7 +127,9 @@ export interface Play {
   callNumber?: number
   players: PlayPlayer[]
   /** Ball carrier / pass target id for sim. */
-  ballPath?: { from: string; to: string; t: number; kind: 'handoff' | 'pass' | 'pitch' | 'snap' }[]
+  /** `reads` (passes only): the QB's progression, in order (ids). He looks at each in turn from the drawn
+   * throw time and throws to the first one that is open; `to` is the primary. Without it he throws to `to`. */
+  ballPath?: { from: string; to: string; t: number; kind: 'handoff' | 'pass' | 'pitch' | 'snap'; reads?: string[] }[]
   notes?: string
   createdAt: number
   updatedAt: number
