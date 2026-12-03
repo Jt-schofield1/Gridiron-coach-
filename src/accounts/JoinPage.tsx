@@ -81,7 +81,7 @@ export default function JoinPage() {
             <input className={inputCls} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Coach Ortiz" />
           </Field>
           {team && !alreadyHere && (
-            <p className="border-l-4 border-secondary bg-surface-2 py-2 pr-3 pl-3 text-sm">This device has <b>{team.school}</b> on it. Joining replaces it with {invite.teamName}. Films you added stay on this device.</p>
+            <p className="border-l-4 border-primary bg-surface-2 py-2 pr-3 pl-3 text-sm">This device has <b>{team.school}</b> on it. Joining replaces it with {invite.teamName}. Films you added stay on this device.</p>
           )}
           <Slab onClick={join} disabled={busy || !usable || name.trim().length < 2} className="justify-self-start" data-testid="join">{busy ? 'Joining' : 'Join the staff'}</Slab>
         </div>

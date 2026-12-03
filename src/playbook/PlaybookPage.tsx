@@ -1,10 +1,14 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, Plus, Search, Trash2 } from 'lucide-react'
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, ListChecks, Plus, Printer, Search, Trash2, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { db, uid } from '../data/db'
-import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Wipe, inputCls, spring } from '../ui/kit'
-import { starterPlays } from './formations'
+import { db } from '../data/db'
+import { useApp } from '../app/store'
+import { LEVELS } from '../data/labels'
+import { LEVEL_ORDER, type Level } from '../data/types'
+import { Button, Chip, Group, HashRule, Jersey, Segmented, Slab, Toast, Wipe, inputCls, spring, titleCls, type ToastMsg } from '../ui/kit'
+import { buildRecommended, missingRecommended, type Recommended } from './starter'
+import { RecommendedSheet } from './RecommendedSheet'
 import { mirrorPlay } from './geometry'
 import { WRISTBAND_PRESETS, assignCallNumbers, paginate } from './layout'
 import type { Play, Side } from './model'
@@ -66,20 +70,17 @@ export default function PlaybookPage() {
   useEffect(() => {
     if (missing) setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
   }, [missing, setParams])
-  const [sheet, setSheet] = useState<'new' | 'export' | null>(null)
-  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [sheet, setSheet] = useState<'new' | 'export' | 'recommended' | null>(null)
+  const [toast, setToast] = useState<ToastMsg | null>(null)
+  const clearToast = useCallback(() => setToast(null), [])
+  // A sheet or the editor opening retires the list's toast, so it never sits on top of either.
+  useEffect(() => { if (sheet || openId) setToast(null) }, [sheet, openId])
   // Coordinators edit their own side; players and support staff view only.
   const { role, can } = useRole()
   const sides = writableSides(role, 'play')
   const readOnlyReason = (side: Side) => role === 'player'
     ? 'Your coaches draw the plays.'
     : `Only the ${SIDE_LABEL[side].toLowerCase()} staff can change this play.`
-
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), 5000)
-    return () => clearTimeout(t)
-  }, [toast])
 
   const list = useMemo(() => filterPlays(plays ?? [], filter), [plays, filter])
   const tags = useMemo(() => allTags(plays ?? []), [plays])
@@ -88,7 +89,7 @@ export default function PlaybookPage() {
   const remove = async (p: Play) => {
     await deletePlay(p.id)
     if (editing?.id === p.id) setEditing(null)
-    setToast({ text: `Deleted ${p.name}`, undo: () => void savePlay(p) })
+    setToast({ text: `Deleted ${p.name}`, action: { label: 'Undo', run: () => void savePlay(p) } })
   }
   const duplicate = async (p: Play, flip = false) => {
     let copy = duplicatePlay(p, plays ?? [], Date.now(), flip ? '' : ' (copy)')
@@ -102,14 +103,27 @@ export default function PlaybookPage() {
     setSheet(null)
     setEditing(p)
   }
-  const seed = async () => {
-    const now = Date.now()
-    await db.plays.bulkPut(starterPlays('spread', '43').map((p, i) => ({ ...p, id: uid(), createdAt: now + i, updatedAt: now + i })))
+  // Recommended starter plays for this program (scheme + levels) that aren't in the book yet.
+  const team = useApp((s) => s.team)
+  const program = team ?? { levels: ['varsity'] as Level[], offense: 'spread', defense: '43' }
+  const toAdd = useMemo(() => (plays ? missingRecommended(program, plays, sides) : []), [plays, program, sides]) // eslint-disable-line react-hooks/exhaustive-deps
+  const addRecommended = async (picks: Recommended[]) => {
+    if (!picks.length) return
+    const added = buildRecommended(picks, plays ?? [], program.levels)
+    await db.plays.bulkPut(added)
+    setSheet(null)
+    setToast({ text: `Added ${added.length} play${added.length === 1 ? '' : 's'} to your playbook`, action: { label: 'Undo', run: () => void db.plays.bulkDelete(added.map((p) => p.id)) } })
   }
+  const seed = () => addRecommended(toAdd)
+  const [hideHint, setHideHint] = useState(() => readDismissed())
+  const hintKey = toAdd.map((r) => r.libraryId).sort().join('|')
+  const showHint = !!plays?.length && toAdd.length > 0 && hideHint !== hintKey
+  const topLevel = LEVEL_ORDER.filter((l) => program.levels.includes(l)).at(-1) ?? 'varsity'
+  const levelName = LEVELS.find((l) => l.id === topLevel)!.label
 
   return (
     <>
-      <Wipe k={editing?.id ?? (library ? 'library' : 'book')} />
+      <Wipe k={editing?.id ?? (library ? 'library' : 'book')} skipFirst />
       {editing ? (
         <PlayEditor key={editing.id} play={editing} onClose={() => setEditing(null)}
           readOnly={!can('play', editing.side)} readOnlyReason={readOnlyReason(editing.side)}
@@ -122,7 +136,7 @@ export default function PlaybookPage() {
             {/* header */}
             <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
               <div className="mr-auto">
-                <h1 className="font-display text-6xl md:text-7xl">Playbook</h1>
+                <h1 className={titleCls}>Playbook</h1>
                 <p className="mt-2 flex items-baseline gap-2 text-muted">
                   <span className="font-jersey text-2xl text-ink">{plays?.length ?? 0}</span>
                   <span className="font-semibold">{plays?.length === 1 ? 'play' : 'plays'}</span>
@@ -130,9 +144,20 @@ export default function PlaybookPage() {
                 </p>
               </div>
               <Button variant="line" onClick={() => openLibrary(filter.side === 'D' ? 'D' : sides.length === 1 && sides[0] === 'D' ? 'D' : 'O')} data-testid="open-library"><BookOpen className="size-5" />Library</Button>
-              <Button variant="line" onClick={() => setSheet('export')} disabled={!list.length}><Download className="size-5" />Export</Button>
+              <Button variant="line" onClick={() => setSheet('export')} disabled={!list.length}><Printer className="size-5" />Print</Button>
               {sides.length > 0 && <Slab onClick={() => setSheet('new')} data-testid="new-play"><Plus className="size-5" />New play</Slab>}
             </div>
+
+            {showHint && (
+              <motion.div layout initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} transition={spring} data-testid="recommended-hint"
+                className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1 border-l-4 border-primary bg-surface py-2 pl-4 pr-1">
+                <ListChecks className="size-5 shrink-0 text-primary-text" aria-hidden />
+                <p className="min-w-0 flex-1 font-semibold">{toAdd.length} play{toAdd.length === 1 ? '' : 's'} recommended for {levelName === 'JV' ? 'JV' : levelName.toLowerCase()} {toAdd.length === 1 ? "isn't" : "aren't"} in your playbook yet.</p>
+                <Button variant="soft" onClick={() => setSheet('recommended')}>Review</Button>
+                <button type="button" aria-label="Hide this suggestion" className="grid size-11 place-items-center text-muted hover:bg-surface-2 hover:text-ink"
+                  onClick={() => { writeDismissed(hintKey); setHideHint(hintKey) }}><X className="size-5" /></button>
+              </motion.div>
+            )}
 
             {/* filters */}
             <div className="mt-8 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -161,7 +186,7 @@ export default function PlaybookPage() {
 
             {/* plays */}
             {plays && plays.length === 0 ? (
-              <Empty onNew={sides.length ? () => setSheet('new') : undefined} onSeed={sides.length === 3 ? seed : undefined} onLibrary={() => openLibrary(sides[0] === 'D' ? 'D' : 'O')} />
+              <Empty onNew={sides.length ? () => setSheet('new') : undefined} onSeed={toAdd.length ? seed : undefined} onReview={toAdd.length ? () => setSheet('recommended') : undefined} onLibrary={() => openLibrary(sides[0] === 'D' ? 'D' : 'O')} />
             ) : (
               <LayoutGroup>
                 <HashRule className="mt-6" />
@@ -185,20 +210,13 @@ export default function PlaybookPage() {
 
           <AnimatePresence>
             {sheet === 'new' && <NewPlaySheet sides={sides} defaultSide={filter.side !== 'all' && sides.includes(filter.side) ? filter.side : sides[0]} onClose={() => setSheet(null)} onCreate={create} />}
-            {sheet === 'export' && <ExportSheet plays={list} onClose={() => setSheet(null)} />}
+            {sheet === 'export' && <ExportSheet plays={list} total={plays?.length ?? 0} onClose={() => setSheet(null)} onCallList={() => nav(`/print/calls${filter.tag !== 'all' ? `?tag=${encodeURIComponent(filter.tag)}` : ''}`)} />}
+            {sheet === 'recommended' && <RecommendedSheet team={program} plays={plays ?? []} sides={sides} onClose={() => setSheet(null)} onAdd={addRecommended} />}
           </AnimatePresence>
         </div>
       )}
 
-      <AnimatePresence>
-        {toast && (
-          <motion.div role="status" initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={spring}
-            className="fixed inset-x-0 bottom-24 z-50 mx-auto flex w-fit max-w-[92vw] items-center gap-3 border-l-4 border-primary bg-ink py-1.5 pl-4 pr-1.5 font-semibold text-bg shadow-xl md:bottom-6">
-            {toast.text}
-            {toast.undo ? <button type="button" className="min-h-10 px-3 font-bold underline" onClick={() => { toast.undo?.(); setToast(null) }}>Undo</button> : <span className="w-2" />}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Toast msg={toast} onDone={clearToast} testId="playbook-toast" />
     </>
   )
 }
@@ -262,7 +280,7 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicat
           <>
             <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setMenu(false)} />
             <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}
-              className={`absolute right-1 z-20 w-52 border border-line border-t-4 border-t-primary bg-surface py-1 shadow-xl ${wall ? 'bottom-14' : 'top-[calc(50%+26px)]'}`} role="menu">
+              className={`absolute right-1 z-20 w-52 slab-shadow border border-line border-t-4 border-t-primary bg-surface py-1 ${wall ? 'bottom-14' : 'top-[calc(50%+26px)]'}`} role="menu">
               <MenuItem onClick={() => { setMenu(false); onDuplicate() }} icon={<Copy className="size-4" />}>Duplicate</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onFlip() }} icon={<FlipHorizontal2 className="size-4" />}>Flipped copy</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onDelete() }} icon={<Trash2 className="size-4" />} danger>Delete</MenuItem>
@@ -283,7 +301,11 @@ function MenuItem({ children, icon, onClick, danger }: { children: ReactNode; ic
   )
 }
 
-function Empty({ onNew, onSeed, onLibrary }: { onNew?: () => void; onSeed?: () => void; onLibrary: () => void }) {
+const HINT_KEY = 'gc.recommendedHidden'
+function readDismissed() { try { return localStorage.getItem(HINT_KEY) ?? '' } catch { return '' } }
+function writeDismissed(v: string) { try { localStorage.setItem(HINT_KEY, v) } catch { /* storage blocked */ } }
+
+function Empty({ onNew, onSeed, onReview, onLibrary }: { onNew?: () => void; onSeed?: () => void; onReview?: () => void; onLibrary: () => void }) {
   return (
     <motion.div layout className="cut mt-10 border-t-4 border-primary bg-surface px-8 py-10">
       <svg viewBox="0 0 120 60" className="h-20 text-muted" aria-hidden="true">
@@ -299,6 +321,7 @@ function Empty({ onNew, onSeed, onLibrary }: { onNew?: () => void; onSeed?: () =
           <Slab onClick={onNew}><Plus className="size-5" />New play</Slab>
           <Button variant="line" onClick={onLibrary}><BookOpen className="size-5" />Browse the library</Button>
           {onSeed && <Button variant="ghost" onClick={onSeed}>Add starter plays</Button>}
+          {onReview && <Button variant="ghost" onClick={onReview}>Choose which</Button>}
         </div>
       </> : <>
         <h2 className="font-display mt-4 text-5xl">No plays yet</h2>
@@ -335,8 +358,8 @@ function NewPlaySheet({ sides, defaultSide, onClose, onCreate }: { sides: Side[]
   )
 }
 
-function ExportSheet({ plays, onClose }: { plays: Play[]; onClose: () => void }) {
-  const [kind, setKind] = useState<'callsheet' | 'wristband'>('wristband')
+function ExportSheet({ plays, total, onClose, onCallList }: { plays: Play[]; total: number; onClose: () => void; onCallList: () => void }) {
+  const [kind, setKind] = useState<'wristband' | 'calllist' | 'diagrams'>('wristband')
   const [layout, setLayout] = useState<'6' | '12'>('6')
   const [sizeId, setSizeId] = useState(WRISTBAND_PRESETS[0].id)
   const [copies, setCopies] = useState('3')
@@ -347,13 +370,14 @@ function ExportSheet({ plays, onClose }: { plays: Play[]; onClose: () => void })
   const cards = paginate(assignCallNumbers(plays), size.cols * size.rows)
 
   const go = async () => {
+    if (kind === 'calllist') { onCallList(); return }
     setBusy(true)
     setErr(null)
     try {
       const ex = await import('./export')
-      if (kind === 'callsheet') {
+      if (kind === 'diagrams') {
         const [cols, rows] = layout === '6' ? [3, 2] : [4, 3]
-        ex.downloadBlob(await ex.callSheetPdf(plays, { cols, rows }), 'call-sheet.pdf')
+        ex.downloadBlob(await ex.callSheetPdf(plays, { cols, rows, title: 'Play diagrams' }), 'play-diagrams.pdf')
       } else {
         ex.downloadBlob(await ex.wristbandPdf(plays, { size, copies: Number(copies), diagrams: cells === 'diagrams', coachSheet: true }), `wristband-${size.id}.pdf`)
       }
@@ -366,11 +390,15 @@ function ExportSheet({ plays, onClose }: { plays: Play[]; onClose: () => void })
   }
 
   return (
-    <Sheet title="Export" onClose={onClose} footer={
-      <Slab onClick={go} disabled={busy || !plays.length} data-testid="download-pdf"><Download className="size-5" />{busy ? 'Building PDF' : 'Download PDF'}</Slab>
+    <Sheet title="Print" onClose={onClose} footer={
+      <Slab onClick={go} disabled={busy || !plays.length} data-testid="download-pdf">
+        {kind === 'calllist' ? <><Printer className="size-5" />Open call sheet</> : <><Download className="size-5" />{busy ? 'Building PDF' : 'Download PDF'}</>}
+      </Slab>
     }>
-      <Segmented label="What to print" value={kind} options={[{ id: 'wristband', label: 'QB wristband' }, { id: 'callsheet', label: 'Call sheet' }]} onChange={setKind} />
-      <p className="mt-3 text-muted">{plays.length} play{plays.length === 1 ? '' : 's'} from the current filter, in call-number order.</p>
+      <Segmented label="What to print" value={kind} options={[{ id: 'wristband', label: 'QB wristband' }, { id: 'calllist', label: 'Call sheet' }, { id: 'diagrams', label: 'Play diagrams' }]} onChange={setKind} />
+      <p className="mt-3 text-muted">
+        {plays.length} play{plays.length === 1 ? '' : 's'}{plays.length !== total ? ' from the current filter' : ''}, in call-number order. Every sheet uses the same numbers.
+      </p>
       {kind === 'wristband' ? (
         <div className="mt-5 space-y-5">
           <Group label="Window size">
@@ -387,11 +415,14 @@ function ExportSheet({ plays, onClose }: { plays: Play[]; onClose: () => void })
           <WristbandPreview cards={cards} cols={size.cols} rows={size.rows} aspect={size.widthIn / size.heightIn} />
           <p className="text-sm text-muted">{cards.length} card{cards.length === 1 ? '' : 's'}, {copies} {copies === '1' ? 'copy' : 'copies'} each, with crop marks. A coach sheet with the same numbers and full diagrams prints after the cards.</p>
         </div>
+      ) : kind === 'calllist' ? (
+        <p className="mt-5 max-w-prose">One page for the play-caller: runs, passes, screens and defense, each call with its wristband number and a blank to tally how often you called it. It opens as a page you print or save as a PDF.</p>
       ) : (
         <div className="mt-5">
           <Group label="Diagrams per landscape page">
             <Segmented label="Diagrams per page" value={layout} options={[{ id: '6', label: '6, large' }, { id: '12', label: '12, compact' }]} onChange={setLayout} />
           </Group>
+          <p className="mt-3 text-sm text-muted">Full diagrams with the play name and number, for the press box or a practice board.</p>
         </div>
       )}
       {err && <p className="mt-3 font-semibold text-secondary-text">{err}</p>}

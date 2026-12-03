@@ -14,7 +14,7 @@ import type { Action, DefRule, Play, PlayPlayer, Vec } from '../playbook/model'
 import { FIELD, defaultSpeed } from '../playbook/model'
 import { starterPlays } from '../playbook/formations'
 import { analyzeFormation, emol, gapX, sideSign, type FormationInfo, type Hash } from '../playbook/library/analyze'
-import { alignDefenders } from '../playbook/library/defense'
+import { alignDefenders, ruleSpot } from '../playbook/library/defense'
 import { buildPoly, cornerSpeedCap, sampleAt, tangentAt, wrapAngle, type Poly } from './path'
 import { assignBlocks, type BlockAssign } from './blocking'
 import { banjo, manGoal, zoneGoal, type CovCtx, type Rcv } from './coverage'
@@ -31,7 +31,7 @@ export const BALL_STRIDE = 5
 export const FLAG = { engaged: 1, down: 2, carrier: 4, backpedal: 8, stance: 16, inMotion: 32, passSet: 64, pull: 128 } as const
 export const OL_IDS = ['LT', 'LG', 'C', 'RG', 'RT']
 
-export type SimEventKind = 'motion' | 'snap' | 'handoff' | 'pitch' | 'pass' | 'catch' | 'incomplete' | 'engage' | 'shed' | 'tackle' | 'touchdown' | 'out' | 'end'
+export type SimEventKind = 'motion' | 'snap' | 'handoff' | 'pitch' | 'pass' | 'catch' | 'incomplete' | 'breakup' | 'interception' | 'read' | 'engage' | 'shed' | 'tackle' | 'touchdown' | 'out' | 'end'
 
 export interface SimEvent {
   t: number
@@ -41,6 +41,10 @@ export interface SimEvent {
   b?: number
   at?: Vec
   dir?: Vec
+  /** 'read' events: the receiver the QB is looking at was open (he throws) / covered (next read) */
+  open?: boolean
+  /** 'read' events: the QB's progression step (0 = primary) */
+  step?: number
 }
 
 export interface SimPlayer {
@@ -73,7 +77,7 @@ export interface SimResult {
   events: SimEvent[]
   tackle?: { t: number; carrier: number; tackler: number; at: Vec; dir: Vec; speed: number }
   /** where the ball ended up (y relative to LOS) */
-  result: { kind: 'tackle' | 'touchdown' | 'out' | 'incomplete' | 'time'; yards: number }
+  result: { kind: 'tackle' | 'touchdown' | 'out' | 'incomplete' | 'interception' | 'time'; yards: number }
   los: number
   /** blocking assignments resolved at the snap (player indices) */
   blocks: BlockAssign[]
@@ -83,6 +87,10 @@ export interface SimResult {
   option?: { kind: 'give' | 'keep' | 'pitch'; t: number; read: number }
   /** formation analysis the defensive rules were aligned against */
   formation?: FormationInfo
+  /** man coverage matchups set at the snap: defender -> receiver (player indices) */
+  man: { d: number; r: number }[]
+  /** read-option / speed-option key defender (player index, -1 none), known from the snap */
+  key: number
 }
 
 export interface SimOptions {
@@ -92,6 +100,11 @@ export interface SimOptions {
   maxTime?: number
   /** ball on the left / middle / right hash (defensive alignment uses it) */
   hash?: Hash
+  /** a defender at the catch point can break up / intercept a pass (default off: the sim shows a play as
+   * drawn, it is not a game) */
+  contested?: boolean
+  /** the QB works his progression (drawn `reads`); false: he throws to the primary at the drawn time */
+  progression?: boolean
 }
 
 /** Top speed (yd/s) the no-teleport limiter allows for a position. */
@@ -192,6 +205,8 @@ interface Agent {
   zoneSpot: Vec | null
   isOL: boolean
   motionPre: boolean
+  /** decelerate to a stop at the end of the current path (it ends where it is drawn to end) */
+  brakeEnd: boolean
   carryOut: Vec | null
   burst: boolean
   // ---- rule engine
@@ -226,14 +241,35 @@ interface BallState {
 }
 
 const HAND_Z = 1.15
+/** A defender this close to where a pass arrives gets a hand on it (yd). Closer still and in front of the
+ * receiver (on the passer's side of the spot) he catches it. */
+export const CONTEST_R = 0.9
+export const PICK_R = 0.6
+/** QB progression: time on each read, and the window (yd a defender is still away from the catch point
+ * when the ball arrives, if he breaks on the throw) that counts as open */
+export const READ_STEP = 0.45
+export const OPEN_SEP = 1.0
+const GRAVITY_YD = 10.7 // 9.81 m/s² in yards
 
-function actionStart(a: Action, agentTop: number, from: Vec): number {
-  if (a.t0 !== undefined) return a.t0
+/** Motion runs at the drawn speed; without one it is a jog (3/4 of the player's top speed). */
+const motionSpeed = (a: Action, agentTop: number) => a.speed ?? agentTop * 0.75
+
+/** A pre-snap motion that leads into a post-snap action (jet, orbit, motion into a route) is run through at speed. */
+const motionLeadsIn = (all: Action[]) => all.some((x) => x.kind !== 'motion')
+
+function actionStart(a: Action, agentTop: number, from: Vec, accel: number, all: Action[]): number {
   if (a.kind === 'motion') {
+    // The motion must be done at the snap, at its drawn end (the QB times the snap to it): start early enough
+    // to cover the path from a standing start (accelerating at `accel`), and, if he sets at the end, to brake
+    // to a stop there (path braking decel is accel * 1.4) and be set 0.15 s before the snap.
+    // An explicit t0 is honoured when it is early enough; it is moved earlier when it cannot be run as drawn.
     const poly = buildPoly(from, a.path, a.style)
-    const sp = (a.speed ?? agentTop) * 0.75
-    return -clamp(poly.length / Math.max(sp, 0.1) + 0.15, 0.6, 4.5)
+    const sp = Math.max(motionSpeed(a, agentTop), 0.1)
+    const set = motionLeadsIn(all) ? 0 : sp / (2 * accel * 1.4) + 0.15
+    const need = -clamp(poly.length / sp + sp / (2 * accel) + set, 0.6, 4.5)
+    return a.t0 !== undefined ? Math.min(a.t0, need) : need
   }
+  if (a.t0 !== undefined) return a.t0
   return 0
 }
 
@@ -320,7 +356,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     const big = ['LT', 'LG', 'C', 'RG', 'RT', 'T', 'G', 'DT', 'NT', 'DE'].includes(pl.pos.toUpperCase())
     // rule defenders: the drawn actions are the diagram; the rules move them
     const queue = (pl.team === 'D' && pl.rule ? [] : [...pl.actions])
-      .map((a, k) => ({ a, k, t: actionStart(a, top, pl.at) }))
+      .map((a, k) => ({ a, k, t: actionStart(a, top, pl.at, big ? 7 : 10, pl.actions) }))
       .sort((x, y) => x.t - y.t || x.k - y.k)
       .map((x) => ({ ...x.a, t0: x.t }))
     const man = queue.find((a) => a.kind === 'man')
@@ -333,8 +369,10 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       manTarget: man && !pl.rule ? findIdx('O', man.target) : -1,
       zoneSpot: zone && zone.path.length && !pl.rule ? { ...zone.path[zone.path.length - 1] } : null,
       isOL: OL_IDS.includes(pl.id.toUpperCase()) || OL_IDS.includes(pl.pos.toUpperCase()),
-      motionPre: false, carryOut: null, burst: false,
-      rule: pl.team === 'D' ? pl.rule : undefined, assist: -1, downUntil: -1, laneX: null, laneDone: false, prev: { ...pl.at },
+      motionPre: false, brakeEnd: false, carryOut: null, burst: false,
+      // downUntil = -Infinity: "not knocked down". (It was -1, which froze everybody and flagged them as down
+      // for t < -1 s, so a pre-snap motion that starts earlier than 1 s before the snap never ran as drawn.)
+      rule: pl.team === 'D' ? pl.rule : undefined, assist: -1, downUntil: -Infinity, laneX: null, laneDone: false, prev: { ...pl.at },
       engagedAt: 0, contact: null, start: { ...pl.at },
     }
   })
@@ -346,6 +384,12 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   const qb = findIdx('O', 'QB')
   if (!ballPath.length && center >= 0 && qb >= 0) ballPath = [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }]
   if (ballPath.length && ballPath[0].kind !== 'snap' && center >= 0 && qb >= 0) ballPath.unshift({ from: 'C', to: 'QB', t: 0, kind: 'snap' })
+  // A drawn handoff time is the EXCHANGE: the ball is in the carrier's belly at the mesh at that moment. The
+  // hand-to-hand ball move below takes HANDOFF_REACH seconds, so it starts that much earlier (if the QB has the
+  // ball by then). Before this the exchange landed 0.22 s late, with the back already 1.5 yd past the mesh.
+  // (Passes and pitches keep their drawn time: that is the release.) Must match the handoff `T` below.
+  const HANDOFF_REACH = 0.22
+  ballPath = ballPath.map((ev) => (ev.kind === 'handoff' ? { ...ev, t: Math.max(0, ev.t - HANDOFF_REACH) } : ev))
   let bpi = 0
 
   const ball: BallState = {
@@ -355,7 +399,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
 
   const firstT = Math.min(0, ...agents.map((a) => a.queue[0]?.t0 ?? 0))
   const tStart = Math.round((Math.min(-1.2, firstT - 0.8)) / DT) * DT
-  const maxFrames = Math.ceil((maxTime - tStart + 2.5) / DT) + 1
+  // a carrier in the open keeps running past maxTime (to the end zone or the tackle), up to hardTime
+  const hardTime = maxTime + 8
+  const maxFrames = Math.ceil((hardTime - tStart + 2.5) / DT) + 1
   const framesBuf = new Float32Array(maxFrames * n * STRIDE)
   const ballBuf = new Float32Array(maxFrames * BALL_STRIDE)
   const events: SimEvent[] = []
@@ -364,6 +410,31 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   let tail = 1.5
   let tackle: SimResult['tackle']
   let result: SimResult['result'] = { kind: 'time', yards: 0 }
+  let readStep = -1, readAt = 0 // QB progression state
+  /** How open a receiver is for a throw now: separation (yd) from the nearest defender at the catch point,
+   * with defenders where they will be; a defender sitting in the throwing lane closes him. */
+  const openness = (i: number) => {
+    const tg = agents[i]
+    let T = 0.5, aim = predict(tg, T)
+    for (let k = 0; k < 3; k++) { T = 0.15 + dist(ball.pos, aim) / 26; aim = predict(tg, T) }
+    const lane = sub(aim, ball.pos)
+    const L = len(lane)
+    let sep = Infinity
+    for (const d of agents) {
+      if (d.team !== 'D' || d.down) continue
+      // the window: how far from the catch point he still is when the ball gets there (he breaks on the
+      // throw after a short reaction)
+      sep = Math.min(sep, dist(d.p, aim) - d.top * 0.85 * Math.max(0, T - 0.3))
+      // underneath droppers in the lane of a line-drive throw (rushers at the line don't count; deep balls go over)
+      if (L > 4 && L < 16 && d.p.y > 2 && d.mode !== 'engaged') {
+        const u = ((d.p.x - ball.pos.x) * lane.x + (d.p.y - ball.pos.y) * lane.y) / (L * L)
+        if (u * L > 3 && u * L < L - 1.5 && Math.abs(((d.p.x - ball.pos.x) * lane.y - (d.p.y - ball.pos.y) * lane.x) / L) < 0.9) sep = Math.min(sep, 0.5)
+      }
+    }
+    return sep
+  }
+  let picker = -1 // interceptor (runs the ball back after the whistle tail starts)
+  const loose = { vx: 0, vy: 0, vz: 0 } // a dead ball falling / bouncing (incompletions, breakups)
 
   const holderAgent = () => (ball.mode === 'held' && ball.holder >= 0 ? agents[ball.holder] : null)
   const carrierIdx = (t: number) => {
@@ -378,8 +449,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     a.poly = act.path.length ? buildPoly(a.p, act.path, act.style) : null
     a.s = 0
     a.sp = len(a.v)
-    let speed = act.speed ?? a.top
-    if (act.kind === 'motion') speed *= 0.75
+    let speed = act.kind === 'motion' ? motionSpeed(act, a.top) : act.speed ?? a.top
     if (act.kind === 'zone') speed *= 0.88
     // pullers, kick-out and lead blockers run full speed to their landmark; everybody else blocks under control
     if (act.kind === 'block' && !['pull', 'trap', 'kick', 'lead', 'arc', 'wham'].includes(act.block ?? '')) speed *= 0.8
@@ -394,8 +464,15 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
     a.backpedal = (act.kind === 'zone' && dir.y > 0.3 && a.team === 'D') || (act.kind === 'block' && a.team === 'O' && !moving && (dir.y < -0.3 || act.block === 'pass')) ||
       (act.kind === 'pass' && a.team === 'O' && dir.y < -0.5)
     a.motionPre = act.kind === 'motion'
+    // Paths that END where they are drawn to end: the runner throttles down and stops on the end point instead
+    // of overshooting it (a QB sets at his drop depth / mesh spot, a receiver settles at the end of his route,
+    // a motion man who sets). Ball-carrier runs, motion into a post-snap action and landmark blocks run through.
+    a.brakeEnd = ['route', 'pass', 'handoff'].includes(act.kind) || (act.kind === 'motion' && !motionLeadsIn(a.pl.actions))
     if (act.kind === 'motion') events.push({ t: act.t0 ?? 0, kind: 'motion', a: a.i })
   }
+
+  /** Has a drawn action still to start (t0 later than now) and has not started any yet. */
+  const waitingForStart = (a: Agent, t: number) => !a.act && a.queue.length > 0 && t < (a.queue[0].t0 ?? 0)
 
   /** Steer velocity toward desired with an acceleration limit; returns new velocity. */
   const steer = (a: Agent, desired: Vec, dt: number) => {
@@ -511,6 +588,10 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   let banjoMap = new Map<number, number>()
   let banjoDone = false
   const manOf = new Map<number, number>()
+  // pre-snap motion: where each off-ball rule defender re-aligns to (recomputed while anyone is in motion)
+  const motionSpots = new Map<number, Vec>()
+  let motionSeen = Infinity
+  const realign = ruleDefense && pair.defense.call?.autoAlign !== false
   const ballStartX = { v: 0 }
   const qbA = () => (qb >= 0 ? agents[qb] : null)
 
@@ -559,7 +640,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       if (hf?.fake === 'read') {
         // the read: the end man on the line on the back side, left unblocked
         const tgt = agents[findIdx('O', hf.target)]
-        const end = tgt?.act?.path[tgt.act.path.length - 1] ?? { x: 1, y: 0 }
+        // the back's run (still queued at the snap when his drawn start is delayed)
+        const ra = tgt?.act ?? tgt?.queue.find((x) => x.kind === 'run')
+        const end = ra?.path[ra.path.length - 1] ?? { x: 1, y: 0 }
         const back = -(Math.sign(end.x - info.center.x) || 1)
         readDef = unblockedEnd(back, blocked)
       }
@@ -820,6 +903,9 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   }
 
   const offenseFree = (a: Agent, t: number): Vec => {
+    // waiting for a delayed drawn start (power back's patience, a late release): hold the drawn spot, do not
+    // wander off to escort the QB (who has the ball from the snap) before the play even starts for him
+    if (waitingForStart(a, t)) return arrive(a, a.p, 0)
     const car = carrierIdx(t)
     if (a.blk && a.act?.kind === 'block' && t > 0 && t >= a.blockCooldown && car !== a.i) return blockerDesire(a, t)
     const willThrow = bpi < ballPath.length && ballPath[bpi].from === a.pl.id
@@ -876,11 +962,26 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         const ready = next.kind === 'motion' ? t >= t0 : t >= Math.max(0, t0)
         // motion is cut off by the snap; any other path must finish before the next action
         const busy = a.mode === 'path' && !(a.act?.kind === 'motion' && t >= 0)
-        if (ready && !busy) { a.queue.shift(); startAction(a, next) }
+        // a read-option QB's keep path waits for the read: the read (ball events below) starts it on a keep and
+        // drops it on a give. Without this he left the mesh on his keep path before reading, so he was 2+ yd
+        // away from the back when the ball was handed off.
+        const awaitingRead = next.kind === 'run' && a.act?.kind === 'handoff' && a.act.fake === 'read' && !option
+        if (ready && !busy && !awaitingRead) { a.queue.shift(); startAction(a, next) }
       }
       if (!preSnap && a.mode === 'stance') a.mode = 'free'
     }
     if (!preSnap && !snapDone) onSnap()
+    // ---- pre-snap: rule defenses adjust to motion. Every off-ball defender re-aligns by his own rule card
+    // against the formation as it is now (man defenders travel with or bump over to their man, overhangs and
+    // safeties rotate when the strength changes). Linemen in stance stay put. They react a beat late.
+    if (preSnap && realign) {
+      const moving = agents.some((a) => a.team === 'O' && a.motionPre && len(a.v) > 0.3)
+      if (moving) motionSeen = Math.min(motionSeen, t)
+      if (moving && f % 6 === 0) {
+        const fi = analyzeFormation(agents.filter((a) => a.team === 'O').map((a) => ({ id: a.pl.id, pos: a.pl.pos, at: { ...a.p } })), hash)
+        for (const a of agents) if (a.team === 'D' && a.rule && a.rule.align.kind !== 'tech') motionSpots.set(a.i, ruleSpot(fi, a.rule))
+      }
+    }
     for (const a of agents) a.prev = { ...a.p }
 
     // ---- ball events
@@ -914,9 +1015,36 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
     }
     { const q = qbA(); if (q && holderAgent() === q && q.act?.kind === 'run' && revealT === Infinity && t > 0) revealT = t + 0.25 }
-    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight') {
+    // ---- QB progression: from the drawn throw time he looks at each read in turn and throws to the first one
+    // that is open (separation at the catch point, throwing lane clear); on the last read he throws to the best.
+    let progTo = -1
+    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode === 'held' && ballPath[bpi].kind === 'pass' && (ballPath[bpi].reads?.length ?? 0) > 1 && opts.progression !== false) {
+      const ev = ballPath[bpi]
+      const reads = ev.reads!.map((id) => findIdx('O', id)).filter((i) => i >= 0)
+      if (readStep < 0) { readStep = 0; readAt = t; events.push({ t, kind: 'read', a: ball.holder, b: reads[0], step: 0 }) }
+      const cur = reads[readStep]
+      const sep = openness(cur)
+      if (sep >= OPEN_SEP) progTo = cur
+      else if (t >= readAt + READ_STEP) {
+        if (readStep < reads.length - 1) {
+          events[events.length - 1 - [...events].reverse().findIndex((e) => e.kind === 'read')].open = false
+          readStep++; readAt = t
+          events.push({ t, kind: 'read', a: ball.holder, b: reads[readStep], step: readStep })
+        } else {
+          // nobody came open: the best of them
+          progTo = reads.reduce((b, i) => (openness(i) > openness(b) ? i : b), reads[0])
+        }
+      }
+      if (progTo >= 0) {
+        const last = events[events.length - 1 - [...events].reverse().findIndex((e) => e.kind === 'read')]
+        if (last.b === progTo) last.open = true
+        else { last.open = false; events.push({ t, kind: 'read', a: ball.holder, b: progTo, step: reads.indexOf(progTo), open: true }) }
+      }
+    }
+    const progressing = bpi < ballPath.length && ballPath[bpi].kind === 'pass' && (ballPath[bpi].reads?.length ?? 0) > 1 && ball.mode === 'held' && opts.progression !== false
+    if (!ended && bpi < ballPath.length && t >= ballPath[bpi].t && ball.mode !== 'flight' && (!progressing || progTo >= 0)) {
       const ev = ballPath[bpi++]
-      const to = findIdx('O', ev.to)
+      const to = progTo >= 0 ? progTo : findIdx('O', ev.to)
       const from = ball.holder
       if (to >= 0) {
         ball.mode = 'flight'
@@ -970,12 +1098,39 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       if (ball.kind === 'pass') ball.spin += DT * 60
       if (u >= 1) {
         const tg = agents[ball.target]
-        if (ball.kind === 'pass' && dist(tg.p, ball.aim) > 2.5) {
+        // who else is at the ball: the nearest defender to where it arrives
+        let cd = Infinity, cdef: Agent | null = null
+        if (ball.kind === 'pass' && opts.contested) for (const d of agents) {
+          if (d.team !== 'D' || d.down || d.mode === 'engaged') continue
+          const dd = dist(d.p, ball.aim)
+          if (dd < cd) { cd = dd; cdef = d }
+        }
+        const fly = { x: (ball.aim.x - ball.from.x) / T, y: (ball.aim.y - ball.from.y) / T }
+        const throwDir = norm(fly)
+        const undercut = cdef ? (cdef.p.x - ball.aim.x) * throwDir.x + (cdef.p.y - ball.aim.y) * throwDir.y < -0.1 : false
+        const drop = (vx: number, vy: number, vz: number) => {
           ball.mode = 'dead'
-          ball.z = 0.12
-          events.push({ t, kind: 'incomplete', b: tg.i, at: { ...ball.pos } })
+          loose.vx = vx; loose.vy = vy; loose.vz = vz
           result = { kind: 'incomplete', yards: 0 }
           whistle = Math.min(whistle, t); tail = 1.5
+        }
+        if (ball.kind === 'pass' && dist(tg.p, ball.aim) > 2.5) {
+          events.push({ t, kind: 'incomplete', b: tg.i, at: { ...ball.pos } })
+          drop(fly.x * 0.6, fly.y * 0.6, -2) // carries on past the spot and falls
+        } else if (ball.kind === 'pass' && cdef && cd < PICK_R && undercut) {
+          // undercut: the defender is in front of the receiver and takes it away
+          events.push({ t, kind: 'interception', a: cdef.i, b: tg.i, at: { ...ball.pos } })
+          ball.mode = 'held'
+          ball.holder = cdef.i
+          picker = cdef.i
+          result = { kind: 'interception', yards: 0 }
+          whistle = Math.min(whistle, t); tail = 2.2
+        } else if (ball.kind === 'pass' && cdef && cd < CONTEST_R) {
+          // the defender gets a hand on it: knocked away from the receiver, up and off to the side
+          events.push({ t, kind: 'breakup', a: cdef.i, b: tg.i, at: { ...ball.pos } })
+          events.push({ t, kind: 'incomplete', b: tg.i, at: { ...ball.pos } })
+          const away = norm({ x: ball.aim.x - cdef.p.x + throwDir.x * 0.5, y: ball.aim.y - cdef.p.y + throwDir.y * 0.5 })
+          drop(away.x * 3.5, away.y * 3.5, 3)
         } else {
           ball.mode = 'held'
           ball.holder = ball.target
@@ -984,21 +1139,57 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         }
       }
     } else if (ball.mode === 'dead') {
-      ball.z = Math.max(0.12, ball.z)
+      // a loose ball falls, bounces once or twice and rolls out
+      ball.pos = { x: ball.pos.x + loose.vx * DT, y: ball.pos.y + loose.vy * DT }
+      loose.vz -= GRAVITY_YD * DT
+      ball.z += loose.vz * DT
+      if (ball.z <= 0.12) {
+        ball.z = 0.12
+        loose.vz = loose.vz < -2 ? -loose.vz * 0.35 : 0
+        loose.vx *= 0.6; loose.vy *= 0.6
+      }
+      if (ball.z <= 0.12 && loose.vz === 0) { loose.vx *= 0.9; loose.vy *= 0.9 }
     }
 
     // ---- movement
     for (const a of agents) {
       if (a.mode === 'engaged') continue // handled with the pair below
+      if (a.i === picker && !a.down) {
+        // interception return: back the other way, away from the nearest offensive player
+        let near: Agent | null = null, nd = Infinity
+        for (const o of agents) if (o.team === 'O' && !o.down) { const dd = dist(o.p, a.p); if (dd < nd) { nd = dd; near = o } }
+        const away = near && nd < 4 ? mul(norm(sub(a.p, near.p)), 0.6) : { x: 0, y: 0 }
+        steer(a, mul(norm({ x: away.x, y: -1 + away.y * 0.3 }), a.top * 0.85), DT)
+        a.p = add(a.p, mul(a.v, DT))
+        continue
+      }
+      if (ended && picker >= 0 && !a.down && dist(a.p, agents[picker].p) < 2.5) {
+        // around an interception return: give him room (escort wide instead of running through him)
+        steer(a, mul(norm(sub(a.p, agents[picker].p)), 2.5), DT)
+        a.p = add(a.p, mul(a.v, DT))
+        continue
+      }
       if (ended || a.down || t < a.downUntil) {
         steer(a, { x: 0, y: 0 }, DT)
         a.p = add(a.p, mul(a.v, DT))
         continue
       }
-      if (a.mode === 'stance') { a.v = { x: 0, y: 0 }; continue }
+      if (a.mode === 'stance') {
+        const spot = preSnap && t > motionSeen + 0.25 ? motionSpots.get(a.i) : undefined
+        if (!spot) { a.v = { x: 0, y: 0 }; continue }
+        // shuffle into a near spot, run to a far one (a corner travelling with jet motion)
+        const d = sub(spot, a.p)
+        const L = len(d)
+        const vmax = L > 2.5 ? a.top * 0.85 : Math.min(a.top * 0.5, L * 2)
+        steer(a, L > 0.05 ? mul(d, vmax / L) : { x: 0, y: 0 }, DT)
+        a.p = add(a.p, mul(a.v, DT))
+        continue
+      }
       if (a.mode === 'path' && a.poly) {
         // kinematic path following with acceleration and braking into sharp cuts
-        const cap = cornerSpeedCap(a.poly, a.s, a.pathSpeed, a.accel * 1.4)
+        let cap = cornerSpeedCap(a.poly, a.s, a.pathSpeed, a.accel * 1.4)
+        // braking into the end of the path (same decel as into a cut; a small floor so he gets there)
+        if (a.brakeEnd) cap = Math.min(cap, Math.max(0.5, Math.sqrt(2 * a.accel * 1.4 * Math.max(0, a.poly.length - a.s))))
         const target = Math.min(a.pathSpeed, cap)
         a.sp = a.sp < target ? Math.min(target, a.sp + a.accel * DT) : Math.max(target, a.sp - a.accel * 1.6 * DT)
         a.s += a.sp * DT
@@ -1142,7 +1333,10 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       }
     }
 
-    // ---- separation (no overlapping bodies); path runners are treated as immovable
+    // ---- separation (no overlapping bodies); path runners are treated as immovable, and so is a player
+    // holding his drawn spot until his drawn (delayed) start, e.g. a power back with t0 = 0.5 whom the QB's
+    // reverse pivot brushes past: he must not be shoved off the spot his path is drawn from.
+    const holding = (x: Agent) => x.mode === 'free' && waitingForStart(x, t)
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const A = agents[i], B = agents[j]
@@ -1152,7 +1346,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         if (dd >= minD || dd < 1e-6) continue
         const carrier = carrierIdx(t)
         if (A.i === carrier || B.i === carrier) continue // defenders: that is a tackle; teammates: the runner slips past
-        const movA = A.mode === 'free' ? 1 : 0, movB = B.mode === 'free' ? 1 : 0
+        const movA = A.mode === 'free' && !holding(A) ? 1 : 0, movB = B.mode === 'free' && !holding(B) ? 1 : 0
         if (movA + movB === 0) continue
         const push = mul(norm(sub(A.p, B.p)), (minD - dd) / (movA + movB))
         if (movA) A.p = add(A.p, push)
@@ -1208,7 +1402,8 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
           whistle = t; tail = 2.2
         }
       }
-      if (t >= maxTime && whistle === Infinity) { whistle = t; tail = 0.5; events.push({ t, kind: 'end' }) }
+      const running = car >= 0 && len(agents[car].v) > 2.5
+      if (whistle === Infinity && ((t >= maxTime && !running) || t >= hardTime)) { whistle = t; tail = 0.5; events.push({ t, kind: 'end' }) }
       if (t >= whistle) {
         for (const a of agents) { a.mode = 'done'; if (a.engaged >= 0) a.engaged = -1 }
       }
@@ -1227,7 +1422,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
       else if (sp > 0.6) face = headingOf(a.v)
       else if (a.team === 'D') face = headingOf(sub(ball.pos, a.p))
       else face = a.heading
-      if (a.mode === 'stance') face = a.team === 'O' ? 0 : Math.PI
+      if (a.mode === 'stance' && !(a.team === 'D' && sp > 2.5)) face = a.team === 'O' ? 0 : Math.PI
       if (a.down && tackle) face = a.i === tackle.carrier ? headingOf(mul(tackle.dir, -1)) : headingOf(tackle.dir)
       const dh = wrapAngle(face - a.heading)
       const maxTurn = 9 * DT
@@ -1244,7 +1439,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         (a.mode === 'engaged' || a.assist >= 0 ? FLAG.engaged : 0) | (a.down || t < a.downUntil ? FLAG.down : 0) |
         (a.mode === 'path' && a.act?.kind === 'block' && (a.act.block === 'pull' || a.act.block === 'trap') ? FLAG.pull : 0) |
         (a.blk?.kind === 'pass' && a.isOL && a.mode !== 'engaged' && t > 0 && t < 3.5 ? FLAG.passSet : 0) | (holderNow === a && ball.mode === 'held' && t > 0 ? FLAG.carrier : 0) |
-        (a.backpedal ? FLAG.backpedal : 0) | (a.mode === 'stance' || (preSnap && a.mode !== 'path') ? FLAG.stance : 0) | (a.motionPre ? FLAG.inMotion : 0)
+        (a.backpedal ? FLAG.backpedal : 0) | ((a.mode === 'stance' || (preSnap && a.mode !== 'path')) && sp < 0.4 ? FLAG.stance : 0) | (a.motionPre ? FLAG.inMotion : 0)
     }
     const bo = f * BALL_STRIDE
     ballBuf[bo] = ball.pos.x
@@ -1259,6 +1454,7 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   const frameCount = f
   return {
     players, offense, defense, dt: DT, tStart, tEnd: tStart + (frameCount - 1) * DT, frameCount,
+    man: [...manOf.entries()].map(([d, r]) => ({ d, r })), key: readDef >= 0 ? readDef : pitchKey,
     frames: framesBuf.slice(0, frameCount * n * STRIDE), ball: ballBuf.slice(0, frameCount * BALL_STRIDE),
     events, tackle, result, los,
     blocks, read: { run: runKey, passRevealT }, option, formation: info,

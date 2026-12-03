@@ -103,8 +103,12 @@ async function playCell(doc: Doc, play: Play, n: number, c: Rect) {
   doc.setFontSize(barH * 0.68)
   doc.text(String(n), c.x + pad + badgeW / 2, c.y + pad + barH * 0.72, { align: 'center' })
   doc.setTextColor(0)
-  doc.setFontSize(Math.min(11, barH * 0.62))
-  doc.text(truncate(doc, play.name, c.w - badgeW - pad * 3), c.x + pad * 2 + badgeW, c.y + pad + barH * 0.7)
+  // Shrink a long name before cutting it: the full call is what a coach reads off this sheet.
+  const nameW = c.w - badgeW - pad * 3
+  let size = Math.min(11, barH * 0.62)
+  doc.setFontSize(size)
+  while (size > 7 && doc.getTextWidth(play.name) > nameW) doc.setFontSize((size -= 0.25))
+  doc.text(truncate(doc, play.name, nameW), c.x + pad * 2 + badgeW, c.y + pad + barH * 0.7)
   const sub = [play.formation, play.concept].filter(Boolean).join(', ')
   const subH = sub ? 11 : 0
   const area = { x: c.x + pad, y: c.y + pad * 2 + barH, w: c.w - pad * 2, h: c.h - barH - pad * 3 - subH }

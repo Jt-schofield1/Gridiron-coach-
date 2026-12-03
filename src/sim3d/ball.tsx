@@ -23,7 +23,7 @@ function lacesGeometry() {
 }
 
 export function Ball() {
-  const { sim, pb, rig } = useScene()
+  const { sim, pb, rig, ballPose } = useScene()
   const g = useRef<THREE.Group>(null)
   const geo = useMemo(() => ({ ball: footballGeometry(), laces: lacesGeometry() }), [])
   const tmp = useMemo(() => ({ a: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, b: { x: 0, y: 0, z: 0, holder: -1, spin: 0 }, v: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3(), q2: new THREE.Quaternion(), z: new THREE.Vector3(0, 0, 1) }), [])
@@ -32,6 +32,11 @@ export function Ball() {
     const grp = g.current
     if (!grp) return
     const t = pb.t
+    // hands on the ball (snap, two-hand carry, handoff mesh, tuck): the athletes placed it
+    if (ballPose.on) {
+      ballPose.m.decompose(grp.position, grp.quaternion, tmp.s)
+      return
+    }
     const s = sampleBall(sim, t, tmp.a)
     if (s.holder >= 0 && t > 0) {
       rig[s.holder].ball.decompose(grp.position, grp.quaternion, tmp.s)

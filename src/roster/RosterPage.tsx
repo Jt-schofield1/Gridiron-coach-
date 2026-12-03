@@ -1,15 +1,25 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion } from 'motion/react'
-import { useMemo, useRef, useState } from 'react'
-import { FileUp, Plus, Search, Upload, Users } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
+import { FileUp, Plus, Printer, Search, Upload, Users } from 'lucide-react'
 import { db, uid } from '../data/db'
 import type { Level, Player } from '../data/types'
 import { defaultLevel } from '../data/level'
 import { useApp } from '../app/store'
-import { Button, Chip, Field, Group, inputCls, Jersey, Slab, Segmented, spring } from '../ui/kit'
+import { Button, Chip, Field, Group, inputCls, Jersey, pageCls, Slab, Segmented, spring, Toast, titleCls, type ToastMsg } from '../ui/kit'
 import { useRole } from '../sync/useRole'
 import { planImport, type ImportRow } from './importRoster'
 import { Modal } from './Modal'
+import { placeNewPlayers } from './autoDepth'
+
+/** New players go straight onto their level's depth chart (bottom of their slot); nobody else moves. */
+async function placeOnDepth(): Promise<boolean> {
+  const [charts, players] = await Promise.all([db.depth.toArray(), db.players.toArray()])
+  const changed = placeNewPlayers(charts, players)
+  if (changed.length) await db.depth.bulkPut(changed)
+  return changed.length > 0
+}
 
 const STATUS: Player['status'][] = ['active', 'limited', 'injured', 'out']
 const LV: Record<Level, string> = { middle: 'Middle school', freshman: 'Freshman', jv: 'JV', varsity: 'Varsity' }
@@ -27,7 +37,9 @@ export default function RosterPage() {
   const [edit, setEdit] = useState<Player | null>(null)
   const editable = useRole().can('player')
   const [importing, setImporting] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<ToastMsg | null>(null)
+  const clearToast = useCallback(() => setToast(null), [])
+  const go = useNavigate()
   const all = useMemo(() => players ?? [], [players])
   const positions = useMemo(() => [...new Set(all.flatMap((p) => p.positions))].sort((a, b) => posRank(a) - posRank(b) || a.localeCompare(b)), [all])
   const list = useMemo(() => all
@@ -42,10 +54,10 @@ export default function RosterPage() {
 
   if (!players) return null
   return (
-    <div className="mx-auto max-w-5xl p-5 md:p-8">
+    <div className={pageCls}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-6xl">Roster</h1>
+          <h1 className={titleCls}>Roster</h1>
           <p className="flex items-baseline gap-2 text-muted">
             <span className="font-jersey text-2xl text-ink">{all.length}</span>
             <span className="font-semibold">{all.length === 1 ? 'player' : 'players'}</span>
@@ -53,10 +65,11 @@ export default function RosterPage() {
             {filtered && <span>({list.length} shown)</span>}
           </p>
         </div>
-        {all.length > 0 && editable && (
+        {all.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="line" onClick={() => setImporting(true)}><Upload size={18} />Import</Button>
-            <Slab onClick={add}><Plus size={18} />Add player</Slab>
+            <Button variant="line" onClick={() => go(`/print/roster${level !== 'all' ? `?level=${level}` : team.levels.length > 1 ? '?level=all' : ''}`)} data-testid="print-roster"><Printer size={18} />Print</Button>
+            {editable && <Button variant="line" onClick={() => setImporting(true)}><Upload size={18} />Import</Button>}
+            {editable && <Slab onClick={add}><Plus size={18} />Add player</Slab>}
           </div>
         )}
       </div>
@@ -103,7 +116,7 @@ export default function RosterPage() {
                         {team.levels.length > 1 && <span>{LV[p.level]}</span>}
                       </span>
                     </span>
-                    {p.status !== 'active' && <span className="shrink-0 -skew-x-12 bg-secondary px-2.5 py-1 text-xs font-bold text-on-secondary capitalize">{p.status}</span>}
+                    {p.status !== 'active' && <span className="status-tag">{p.status}</span>}
                   </button>
                 </motion.li>
               ))}
@@ -117,38 +130,49 @@ export default function RosterPage() {
       )}
 
       <AnimatePresence>
-        {edit && <PlayerSheet key="edit" p={edit} levels={team.levels} readOnly={!editable} onClose={() => setEdit(null)} />}
+        {edit && <PlayerSheet key="edit" p={edit} all={all} levels={team.levels} readOnly={!editable} onClose={() => setEdit(null)} onDone={setToast} />}
         {importing && <ImportSheet key="import" existing={all} levels={team.levels} onClose={() => setImporting(false)}
-          onDone={(msg) => { setImporting(false); setToast(msg); setTimeout(() => setToast(null), 6000) }} />}
+          onDone={(text) => { setImporting(false); setToast({ text, action: { label: 'See depth chart', run: () => go('/depth') } }) }} />}
       </AnimatePresence>
-      <AnimatePresence>
-        {toast && (
-          <motion.div role="status" initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={spring}
-            className="fixed inset-x-0 bottom-24 z-50 mx-auto w-fit max-w-[92vw] border-l-4 border-primary bg-ink px-4 py-2.5 font-semibold text-bg shadow-xl md:bottom-6">
-            {toast}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Toast msg={toast} onDone={clearToast} ms={6000} testId="roster-toast" />
     </div>
   )
 }
 
-function PlayerSheet({ p, levels, readOnly, onClose }: { p: Player; levels: Level[]; readOnly: boolean; onClose: () => void }) {
+function PlayerSheet({ p, all, levels, readOnly, onClose, onDone }: {
+  p: Player; all: Player[]; levels: Level[]; readOnly: boolean; onClose: () => void; onDone: (t: ToastMsg) => void
+}) {
   const [f, setF] = useState(p)
-  const save = async () => { await db.players.put({ ...f, id: f.id || uid() }); onClose() }
-  const del = async () => { if (f.id) await db.players.delete(f.id); onClose() }
-  const title = p.id ? `${p.first} ${p.last}` : 'New player'
+  const name = (x: Pick<Player, 'first' | 'last'>) => `${x.first} ${x.last}`.trim()
+  const save = async () => {
+    const row = { ...f, first: f.first.trim(), last: f.last.trim(), id: f.id || uid() }
+    await db.players.put(row)
+    const placed = !p.id && await placeOnDepth()
+    onClose()
+    onDone({ text: p.id ? `Saved ${name(row)}` : `Added ${name(row)}${placed ? ' to the roster and the depth chart' : ''}` })
+  }
+  const del = async () => {
+    if (!f.id) return onClose()
+    await db.players.delete(f.id)
+    onClose()
+    // Depth charts keep the id, so Undo puts the player back exactly where they were listed.
+    onDone({ text: `Removed ${name(p)}`, action: { label: 'Undo', run: () => void db.players.put(p) } })
+  }
+  // Two kids in the same jersey on the same level is usually a typo (or a hand-me-down jersey worth knowing about).
+  const twin = f.number === undefined ? undefined : all.find((x) => x.id !== f.id && x.level === f.level && x.number === f.number)
+  const title = p.id ? name(p) : 'New player'
   return (
     <Modal title={title} onClose={onClose} testId="player-dialog"
       heading={<><Jersey n={f.number} size="lg" layoutId={p.id ? `num-${p.id}` : undefined} /><h2 className="min-w-0 flex-1 line-clamp-2 font-display text-4xl leading-[.95] [overflow-wrap:anywhere]">{title}</h2></>}
       footer={readOnly
         ? <p className="text-sm text-muted">Your role can view the roster. The head coach, position coaches and assistants keep it up to date.</p>
-        : <>{p.id ? <Button variant="ghost" onClick={del}>Remove</Button> : <span />}<Slab onClick={save} disabled={!f.first && !f.last}>Save player</Slab></>}>
+        : <>{p.id ? <Button variant="ghost" onClick={del}>Remove from roster</Button> : <span />}<Slab onClick={save} disabled={!f.first.trim() && !f.last.trim()}>{p.id ? 'Save' : 'Add player'}</Slab></>}>
       <fieldset disabled={readOnly} className="grid grid-cols-2 gap-3 disabled:opacity-90">
-        <Field label="First"><input className={inputCls} value={f.first} onChange={(e) => setF({ ...f, first: e.target.value })} /></Field>
-        <Field label="Last"><input className={inputCls} value={f.last} onChange={(e) => setF({ ...f, last: e.target.value })} /></Field>
-        <Field label="Number"><input className={inputCls} inputMode="numeric" value={f.number ?? ''} onChange={(e) => setF({ ...f, number: e.target.value ? +e.target.value : undefined })} /></Field>
-        <Field label="Grade"><input className={inputCls} inputMode="numeric" value={f.grade ?? ''} onChange={(e) => setF({ ...f, grade: e.target.value ? +e.target.value : undefined })} /></Field>
+        <Field label="First name"><input autoFocus={!p.id} className={inputCls} value={f.first} onChange={(e) => setF({ ...f, first: e.target.value })} /></Field>
+        <Field label="Last name"><input className={inputCls} value={f.last} onChange={(e) => setF({ ...f, last: e.target.value })} /></Field>
+        <Field label="Number" hint={twin ? `${name(twin)} also wears ${twin.number}` : undefined}><input className={inputCls} inputMode="numeric" value={f.number ?? ''}
+          onChange={(e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 2); setF({ ...f, number: v ? +v : undefined }) }} /></Field>
+        <Field label="Grade"><input className={inputCls} inputMode="numeric" value={f.grade ?? ''} onChange={(e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 2); setF({ ...f, grade: v ? +v : undefined }) }} /></Field>
         <div className="col-span-2"><Field label="Positions" hint="First one is primary, e.g. QB/S"><input className={inputCls} value={f.positions.join('/')} onChange={(e) => setF({ ...f, positions: e.target.value.toUpperCase().split(/[/,\s]+/).filter(Boolean) })} /></Field></div>
         <div className="col-span-2"><Field label="Level"><select className={inputCls} value={f.level} onChange={(e) => setF({ ...f, level: e.target.value as Level })}>{levels.map((l) => <option key={l} value={l}>{LV[l]}</option>)}</select></Field></div>
         <div className="col-span-2"><Group label="Availability">
@@ -179,8 +203,9 @@ function ImportSheet({ existing, levels, onClose, onDone }: { existing: Player[]
   const commit = async () => {
     setBusy(true)
     await db.players.bulkPut(rows.filter((r) => r.kind !== 'same').map((r) => r.player))
-    const parts = [adds && `Added ${adds}`, updates && `updated ${updates}`].filter(Boolean).join(', ')
-    onDone(`${parts}. The depth chart is unchanged; rebuild it from the Depth chart page when you're ready.`)
+    const placed = await placeOnDepth()
+    const parts = [adds && `Added ${adds}`, updates && `updated ${updates}`].filter(Boolean).join(' and ')
+    onDone(`${parts}. ${placed ? 'New players are at the bottom of the depth chart.' : 'The depth chart order is unchanged.'}`)
   }
   const label = [adds && `Add ${adds}`, updates && `update ${updates}`].filter(Boolean).join(', ')
   return (

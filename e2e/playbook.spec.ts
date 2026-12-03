@@ -85,7 +85,7 @@ test('creates a play, draws a route, undoes, flips and animates', async ({ page 
 })
 
 test('exports a wristband PDF', async ({ page }) => {
-  await page.getByRole('button', { name: 'Export' }).click()
+  await page.getByRole('button', { name: 'Print', exact: true }).click()
   const download = page.waitForEvent('download')
   await page.getByTestId('download-pdf').click()
   const d = await download

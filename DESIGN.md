@@ -16,7 +16,10 @@ jersey tackle-twill numerals, and the TV broadcast score bug. No generic SaaS ca
 
 ## Motion
 - One signature moment per flow: the diagonal `Wipe` (team-color slabs sweep across, ~600ms)
-  for onboarding steps, entering the app, and opening a play. Everything else answers a user action
+  for onboarding steps, entering the app, and opening a play.
+  Moving between screens plays the stinger (src/app/Shell.tsx): one team-color slab sweeps the content column and
+  the new screen is revealed behind its slanted edge, the same cut the onboarding steps use. Each screen opens at the top.
+  Everything else answers a user action
   (shared-layout pill that slides between toggles, sheet that rises, list reorder).
 - No fade-up-on-load for every section. No hover lift on every card.
 - Springs from `spring` in src/ui/kit.tsx. prefers-reduced-motion: wipes become a 120ms crossfade.
@@ -24,4 +27,7 @@ jersey tackle-twill numerals, and the TV broadcast score bug. No generic SaaS ca
 ## Components (src/ui/kit.tsx)
 Slab (primary CTA), Button (secondary/ghost), Panel (+ `cut`), Toggle/Segmented (sliding slanted pill),
 Jersey (number tag), HashRule (divider), FieldProgress (sequence progress as a ball moving downfield),
-Wipe (route/step transition).
+Wipe (step transition, opening a play), Toast (feedback after an action, at most one action such as Undo),
+`pageCls`/`titleCls` (every top-level screen shares one column and title size).
+Alerts and availability tags are ink (`bg-ink text-bg`, `.status-tag`), never the team's second color: it is often white.
+Soft grey blur shadows are out; use `.slab-shadow` (hard offset) where something floats.

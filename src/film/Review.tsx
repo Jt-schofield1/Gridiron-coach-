@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { motion } from 'motion/react'
-import { BookPlus, ChevronLeft, ChevronRight, Crosshair, Pause, PenLine, Play as PlayIcon, Sparkles } from 'lucide-react'
+import { BookPlus, Check, ChevronLeft, ChevronRight, Crosshair, Pause, PenLine, Play as PlayIcon, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { db, uid } from '../data/db'
@@ -8,7 +8,7 @@ import { OFFENSE_FORMATIONS } from '../playbook/formations'
 import { PlayDiagram } from '../playbook/PlayDiagram'
 import { Button, Chip, Jersey, Segmented, Slab, spring } from '../ui/kit'
 import type { Hash, PlayKind } from './ai/tendencies'
-import { toPlaybookPlay } from './analysis'
+import { fieldStatus, toPlaybookPlay } from './analysis'
 import {
   HASH_LABEL, PLAYTYPE_LABEL, RESULT_LABEL, clock, confidenceWord, downDistance, fieldPosLabel, gainLabel, isTagged, nextSituation,
   type Film, type FilmPlay, type FilmResult, type PlayTags, type Stroke,
@@ -29,7 +29,7 @@ const DIR_KEYS: Record<string, 'L' | 'M' | 'R'> = { z: 'L', x: 'M', c: 'R' }
 
 const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 
-export default function Review({ film, plays, url, onCalibrate, startAt, filter }: { film: Film; plays: FilmPlay[]; url: string; onCalibrate: () => void; startAt?: string | null; filter?: ReviewFilter }) {
+export default function Review({ film, plays, url, onAdjust, startAt, filter }: { film: Film; plays: FilmPlay[]; url: string; onAdjust: (playId: string) => void; startAt?: string | null; filter?: ReviewFilter }) {
   const [idx, setIdx] = useState(() => Math.max(0, plays.findIndex((p) => p.id === startAt)))
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -179,7 +179,7 @@ export default function Review({ film, plays, url, onCalibrate, startAt, filter 
           <PlayList plays={plays} idx={idx} select={select} compact filter={filter} />
         </div>
 
-        <TagPanel key={play.id} film={film} play={play} patch={(t) => patch(play, t)} onCalibrate={onCalibrate} onSave={saveToPlaybook} />
+        <TagPanel key={play.id} film={film} play={play} patch={(t) => patch(play, t)} onAdjust={() => onAdjust(play.id)} onSave={saveToPlaybook} />
       </div>
 
       {/* play list: beside the video on laptop */}
@@ -249,7 +249,8 @@ const pctSure = (c: number) => `${Math.round(c * 100)}% confidence`
 const DOWNS = [{ id: '1', label: '1st' }, { id: '2', label: '2nd' }, { id: '3', label: '3rd' }, { id: '4', label: '4th' }] as const
 const TYPES: PlayKind[] = ['run', 'pass', 'rpo', 'screen', 'kick', 'other']
 
-function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play: FilmPlay; patch: (t: Partial<PlayTags>) => void; onCalibrate: () => void; onSave: () => void }) {
+function TagPanel({ film, play, patch, onAdjust, onSave }: { film: Film; play: FilmPlay; patch: (t: Partial<PlayTags>) => void; onAdjust: () => void; onSave: () => void }) {
+  const field = fieldStatus(play, film.calibration)
   const t = play.tags
   const s = play.suggestion
   const playbookQ = useLiveQuery(() => db.plays.toArray(), [])
@@ -270,12 +271,21 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
         <span className="pb-1 text-muted">Snap at {clock(play.segment.snapTime)}</span>
         {play.segment.confidence < 0.4 && <span className="pb-1 text-sm font-semibold text-secondary-text">Cut point is uncertain</span>}
       </div>
-      {!film.calibration ? (
-        <div className="mb-2 flex flex-wrap items-center gap-3 border-l-4 border-primary bg-surface px-4 py-3">
-          <span className="flex-1">Set up the field to get suggested formation, hash and field position for every play.</span>
-          <Button variant="line" onClick={onCalibrate}><Crosshair className="size-5" />Set up field</Button>
+      {field === 'missing' || field === 'rough' ? (
+        <div className="mb-2 flex flex-wrap items-center gap-3 border-l-4 border-secondary-text bg-surface px-4 py-3" data-testid="field-status" data-field={field}>
+          <span className="flex-1">{field === 'missing'
+            ? 'The field lines couldn’t be read on this play, so formation and hash aren’t suggested. Line it up once and they are.'
+            : 'The field lines were hard to read on this play. Check the fit before trusting hash and formation.'}</span>
+          <Button variant="line" onClick={onAdjust} data-testid="adjust-field"><Crosshair className="size-5" />{field === 'missing' ? 'Line up the field' : 'Check the field'}</Button>
         </div>
-      ) : film.analysis?.basic ? (
+      ) : (
+        <p className="mb-2 flex flex-wrap items-center gap-x-2 text-sm text-muted" data-testid="field-status" data-field={field}>
+          <Check className="size-4 text-primary-text" aria-hidden />
+          {field === 'manual' ? 'Field lined up by you.' : field === 'legacy' ? 'Field from your earlier setup.' : 'Field lined up automatically.'}
+          <button type="button" onClick={onAdjust} className="min-h-9 px-1 font-semibold text-primary-text underline" data-testid="adjust-field">Adjust</button>
+        </p>
+      )}
+      {film.analysis?.basic ? (
         <p className="mb-2 border-l-4 border-secondary-text bg-surface px-4 py-2 text-sm" data-testid="basic-note">
           <b>Basic detector.</b> The AI model wasn’t available, so tracking used the built-in detector. Suggestions are rougher than usual; confirm each one.
         </p>
@@ -384,7 +394,7 @@ function TagPanel({ film, play, patch, onCalibrate, onSave }: { film: Film; play
               </div>
             </>
           ) : (
-            <p className="mt-1 max-w-md text-muted">{film.calibration ? 'Not enough players were tracked on this play to rebuild it.' : 'Set up the field and the play gets rebuilt as a diagram you can send to the playbook.'}</p>
+            <p className="mt-1 max-w-md text-muted">{field === 'missing' ? 'Line up the field and the play gets rebuilt as a diagram you can send to the playbook.' : 'Not enough players were tracked on this play to rebuild it.'}</p>
           )}
         </div>
         {s?.play && (

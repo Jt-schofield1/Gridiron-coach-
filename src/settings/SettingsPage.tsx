@@ -11,7 +11,7 @@ import { nearestLevel } from '../data/level'
 import { autoDepth } from '../roster/autoDepth'
 import { useApp } from '../app/store'
 import { useDocumentTitle } from '../app/useDocumentTitle'
-import { Button, Chip, Field, Group, HashRule, inputCls, Segmented, spring } from '../ui/kit'
+import { Button, Chip, Field, Group, HashRule, inputCls, pageCls, Segmented, spring, titleCls } from '../ui/kit'
 import { ColorPicker, TeamPreview } from '../ui/teamLook'
 import Credits from './Credits'
 
@@ -61,10 +61,10 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-5 py-6 md:px-8 md:py-10 lg:px-10">
+    <div className={pageCls}>
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <div>
-          <h1 className="font-display text-6xl md:text-7xl">Settings</h1>
+          <h1 className={titleCls}>Settings</h1>
           <p className="mt-2 text-lg text-muted">Changes save on this device as you make them.</p>
         </div>
         <SavedNote at={saved} />
@@ -115,8 +115,11 @@ export default function SettingsPage() {
 
           {/* A "Sync" section (cloud sign-in and backup) goes here. */}
 
-          <Section title="Credits" sub="Licences and attributions for the AI models in the film room.">
-            <Credits />
+          <Section title="Credits" sub="Licences and attributions for the 3D players and the film room's AI models.">
+            <div className="grid gap-8">
+              <Credits />
+              <SimCredits />
+            </div>
           </Section>
 
           <StartOver school={team.school} />
@@ -165,6 +168,21 @@ function SavedNote({ at }: { at: number }) {
   )
 }
 
+/** Licensed work the 3D players ship with (attribution the licences ask for). Details: src/sim3d/ASSETS.md. */
+function SimCredits() {
+  const link = 'font-semibold text-primary-text underline underline-offset-2'
+  return (
+    <div className="grid gap-2 text-sm leading-relaxed">
+      <h3 className="text-base font-semibold">3D players</h3>
+      <ul className="grid list-disc gap-1 pl-5">
+        <li>Bodies: Universal Animation Library by Quaternius (CC0).</li>
+        <li>Motion capture: <a className={link} href="http://mocap.cs.cmu.edu" target="_blank" rel="noreferrer">CMU Graphics Lab Motion Capture Database</a>, created with funding from NSF EIA-0196217.</li>
+        <li>Backpedal motion: <a className={link} href="https://www.ianxmason.com/100style/" target="_blank" rel="noreferrer">The 100STYLE Dataset – Ian Mason</a>, licensed <a className={link} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, retargeted onto our players.</li>
+      </ul>
+    </div>
+  )
+}
+
 /** Wipes local data behind an inline confirmation (not a browser dialog), then restarts onboarding. */
 function StartOver({ school }: { school: string }) {
   const nav = useNavigate()
@@ -193,7 +211,7 @@ function StartOver({ school }: { school: string }) {
           <motion.div key="confirm" role="alertdialog" aria-modal="false" aria-labelledby="erase-title" aria-describedby="erase-body"
             initial={reduce ? { opacity: 0 } : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}
             onKeyDown={(e) => { if (e.key === 'Escape') close() }}
-            className="max-w-xl border-l-4 border-secondary bg-surface p-5">
+            className="max-w-xl border-l-4 border-primary bg-surface p-5">
             <h3 id="erase-title" className="text-lg font-bold">Erase {school}?</h3>
             <p id="erase-body" className="mt-1 text-muted">Your roster, plays, depth charts, staff and film on this device go away for good. This can’t be undone.</p>
             <div className="mt-5 flex flex-wrap items-center gap-3">

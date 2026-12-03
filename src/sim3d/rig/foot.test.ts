@@ -1,6 +1,6 @@
 /**
  * Foot planting: measure how far the planted foot sweeps per cycle in every locomotion clip
- * (UAL and authored) and check the gait table the sim/renderer use matches, so the planted foot
+ * (UAL and motion capture) and check the gait table the sim/renderer use matches, so the planted foot
  * stays put on the turf instead of skating.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -54,8 +54,8 @@ function sweep(clip: THREE.AnimationClip, axis: 'x' | 'z') {
 
 describe('foot planting', () => {
   const cases: [string, keyof typeof GAITS, 'x' | 'z'][] = [
-    ['Walk_Loop', 'walk', 'z'], ['Jog_Fwd_Loop', 'jog', 'z'], ['Sprint_Loop', 'sprint', 'z'],
-    ['backpedal', 'backpedal', 'z'], ['shuffleL', 'shuffle', 'x'], ['kickslide', 'kickslide', 'z'], ['Push_Loop', 'drive', 'z'],
+    ['Walk_Loop', 'walk', 'z'], ['mc_jog', 'jog', 'z'], ['mc_run', 'run', 'z'], ['mc_sprint', 'sprint', 'z'],
+    ['mc_backpedal', 'backpedal', 'z'], ['mc_shuffleL', 'shuffleL', 'x'], ['mc_shuffleR', 'shuffleR', 'x'], ['Push_Loop', 'drive', 'z'],
   ]
   for (const [clip, gait, axis] of cases) {
     it(`${clip}: gait table cycle length matches the planted-foot sweep`, () => {

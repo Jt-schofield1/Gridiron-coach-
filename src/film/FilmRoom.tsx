@@ -1,16 +1,18 @@
 import { useLiveQuery } from 'dexie-react-hooks'
+import { useEffect } from 'react'
 import { useSearchParams } from 'react-router'
 import { db } from '../data/db'
 import { Wipe } from '../ui/kit'
 import FilmView from './FilmView'
 import Library from './Library'
+import { useRunner } from './runner'
 import Tendencies from './Tendencies'
 
 /**
  * Film room route. Views live in the URL so the back button works:
  *   /film                         library
  *   /film?film=<id>               one film (break down, review, tag)
- *   /film?film=<id>&view=calibrate
+ *   /film?film=<id>&view=field&play=<playId>   (line up the field on one play)
  *   /film?film=<id>&play=<playId>&only=<id,id,...>&tell=<label>   (from the scouting report)
  *   /film?view=tendencies&opp=<opponent>[&tell=<tell id>]
  */
@@ -18,6 +20,8 @@ export default function FilmRoom() {
   const [params, setParams] = useSearchParams()
   const filmId = params.get('film')
   const view = params.get('view')
+  // Pick up breakdowns that were waiting or running before a reload.
+  useEffect(() => { void useRunner.getState().resume() }, [])
   const film = useLiveQuery(() => (filmId ? db.films.get(filmId).then((f) => f ?? null) : null), [filmId])
 
   const go = (next: Record<string, string | null>) => {
@@ -30,7 +34,7 @@ export default function FilmRoom() {
   if (view === 'tendencies') body = <Tendencies opponent={params.get('opp')} tell={params.get('tell')} go={go} />
   else if (filmId && film) {
     const focus = { play: params.get('play'), only: params.get('only')?.split(',').filter(Boolean) ?? null, label: params.get('tell') }
-    body = <FilmView key={film.id} film={film} calibrating={view === 'calibrate'} go={go} focus={focus} />
+    body = <FilmView key={film.id} film={film} adjust={view === 'field' || view === 'calibrate' ? params.get('play') ?? '' : null} go={go} focus={focus} />
   }
   else if (filmId && film === undefined) body = null
   else body = <Library go={go} />

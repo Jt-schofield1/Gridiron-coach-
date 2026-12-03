@@ -30,7 +30,7 @@ function Harness() {
   return (
     <div className="h-dvh w-full">
       <Sim3DPage play={play} opposing={plays[2]} initialDefense={initialDefense} teamName={q.get('team') ?? 'Eagles'}
-        initialCamera={(q.get('cam') as CameraPreset) ?? 'broadcast'} autoPlay={q.get('paused') !== '1'} apiRef={api} showFps={q.get('fps') === '1'} />
+        initialCamera={(q.get('cam') as CameraPreset) ?? 'coach'} autoPlay={q.get('paused') !== '1'} apiRef={api} showFps={q.get('fps') === '1'} />
     </div>
   )
 }

@@ -13,7 +13,7 @@ import {
 import { ROLE_LABEL, ROLES, SIDE_LABEL, type Role } from '../sync/roles'
 import { statusLabel, useCloud } from '../sync/state'
 import { useRole } from '../sync/useRole'
-import { Button, Field, HashRule, inputCls, Panel, Segmented, Slab, spring } from '../ui/kit'
+import { Button, Field, HashRule, inputCls, pageCls, Panel, Segmented, Slab, spring, titleCls } from '../ui/kit'
 import { ErrorLine, goDoc, TeamPicker } from './ui'
 
 const INVITABLE: Role[] = ROLES.filter((r) => r !== 'head')
@@ -45,9 +45,9 @@ export default function StaffPage() {
   }, [staff, members, invites])
 
   return (
-    <div className="mx-auto max-w-6xl p-5 md:p-8">
-      <h1 className="font-display text-6xl">Staff</h1>
-      <p className="mt-1 max-w-2xl text-muted">Who can see and change what. Coordinators edit their side of the ball, position coaches and assistants keep the roster and film, players see the playbook and depth chart.</p>
+    <div className={pageCls}>
+      <h1 className={titleCls}>Staff</h1>
+      <p className="mt-2 max-w-2xl text-muted">Who can see and change what. Coordinators edit their side of the ball, position coaches and assistants keep the roster and film, players see the playbook and depth chart.</p>
 
       <div className="mt-8 grid items-start gap-8 lg:grid-cols-[1fr_400px]">
         <div className="grid gap-10">
@@ -118,7 +118,7 @@ function LocalRow({ s, me, pending, action }: { s: Pick<Staff, 'id' | 'name' | '
       <Avatar name={s.name} primary={me} />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-semibold">{s.name}{me && <span className="font-normal text-muted"> (you)</span>}</span>
-        <span className="text-sm text-muted">{ROLE_LABEL[s.role]}{pending ? '. Invite sent' : s.email ? `. ${s.email}` : ''}</span>
+        <span className="flex flex-wrap gap-x-3 text-sm text-muted"><span className="font-semibold text-ink">{ROLE_LABEL[s.role]}</span>{pending ? <span>Invite sent</span> : s.email ? <span className="truncate">{s.email}</span> : null}</span>
       </span>
       {action}
     </li>

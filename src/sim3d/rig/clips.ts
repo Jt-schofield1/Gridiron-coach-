@@ -19,7 +19,7 @@ const F = (x: number, z: number, heel?: number) => ({ x, y: 0, z, heel })
 export const STANCES = {
   /** offensive / defensive lineman, right hand down, right foot back */
   three: withFeet({
-    hipsY: -0.37, hipsZ: -0.06, pelvis: [30, 0, 0], spine: [40, 0, 0], chest: [6, 0, 0], neck: [-34, 0, 0], head: [-30, 0, 0],
+    hipsY: -0.48, hipsZ: -0.1, pelvis: [40, 0, 0], spine: [50, 0, 0], chest: [8, 0, 0], neck: [-42, 0, 0], head: [-34, 0, 0],
     armR: { down: 86, fwd: 74 }, elbowR: 6,
     armL: { down: 66, fwd: 52, twist: -10 }, elbowL: 82,
   }, F(0.21, 0.08), F(-0.21, -0.3, 34)),
@@ -40,7 +40,7 @@ export const STANCES = {
   }, F(0.14, 0.14), F(-0.15, -0.3, 16)),
   /** quarterback under center */
   qbUnder: withFeet({
-    hipsY: -0.23, hipsZ: -0.04, pelvis: [22, 0, 0], spine: [18, 0, 0], neck: [-22, 0, 0], head: [-12, 0, 0],
+    hipsY: -0.3, hipsZ: -0.06, pelvis: [26, 0, 0], spine: [26, 0, 0], neck: [-30, 0, 0], head: [-18, 0, 0],
     armL: { down: 82, fwd: 52 }, elbowL: 26, armR: { down: 82, fwd: 52 }, elbowR: 26,
   }, F(0.23, 0), F(-0.23, 0)),
   /** quarterback in the gun, hands up for the snap */

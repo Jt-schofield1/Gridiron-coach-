@@ -5,6 +5,7 @@
  * resort, a Blob in IndexedDB.
  */
 import type { Level } from '../data/types'
+import type { PlayField } from './ai/fieldreg'
 import type { Play } from '../playbook/model'
 import type { Hash, PlayKind } from './ai/tendencies'
 import type { FieldPoint, PlaySegment, TeamLabel, TrackHistory } from './ai/types'
@@ -17,7 +18,11 @@ export type FilmMedia =
   | { kind: 'opfs'; path: string; name: string; size: number }
   | { kind: 'idb'; name: string; size: number }
 
-/** Coach taps, stored in normalised video coordinates (0..1) so they work at any frame size. */
+/**
+ * Legacy film-wide field setup from four coach taps (films set up before automatic
+ * registration). Still honoured for plays whose automatic fit is weak.
+ * Coach taps, stored in normalised video coordinates (0..1) so they work at any frame size.
+ */
 export interface Calibration {
   taps: { u: number; v: number }[]
   field: FieldPoint[]
@@ -42,9 +47,29 @@ export interface Film {
   width?: number
   height?: number
   calibration?: Calibration
+  /** things worth knowing about the video itself (vertical, very long, low resolution) */
+  notes?: string[]
+  /** the drop-in pipeline's state for this film (queued, running, failed with a reason) */
+  job?: FilmJob
   /** last breakdown run */
-  analysis?: { at: number; backend: string; basic: boolean; plays: number; seconds: number; /** detector tier used (models.ts TierId) */ tier?: string; /** mean detector time per sampled frame */ msPerFrame?: number }
+  analysis?: { at: number; backend: string; basic: boolean; plays: number; seconds: number; /** detector tier used (models.ts TierId) */ tier?: string; /** mean detector time per sampled frame */ msPerFrame?: number; /** plays whose field lines were found automatically */ fieldFound?: number }
   createdAt: number
+}
+
+export type JobStage = 'loading' | 'model' | 'motion' | 'detect' | 'saving'
+
+/** Background breakdown job, persisted so it survives a reload. */
+export interface FilmJob {
+  state: 'queued' | 'running' | 'failed'
+  stage?: JobStage
+  /** 0..1 */
+  progress?: number
+  /** coach-readable reason, and what to do about it */
+  error?: string
+  hint?: string
+  /** 'retry' (try again), 'replace' (add the video again), 'none' */
+  fix?: 'retry' | 'replace' | 'none'
+  at: number
 }
 
 /** What the coach has entered (or confirmed from a suggestion). */
@@ -110,6 +135,8 @@ export interface FilmPlay {
   segment: PlaySegment
   /** raw tracking (analysed frame pixels) so suggestions can be recomputed after (re)calibration */
   trace?: { frameSize: { width: number; height: number }; teams: [number, TeamLabel][]; histories: TrackHistory[] }
+  /** automatic field registration (or the coach's adjustment) in the trace's pixel space */
+  field?: PlayField
   suggestion?: Suggestion
   tags: PlayTags
   drawings: Stroke[]

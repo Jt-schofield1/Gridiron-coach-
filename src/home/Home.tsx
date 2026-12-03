@@ -19,7 +19,7 @@ const MODS: Mod[] = [
   { goal: 'Teach players visually', to: '/sim', title: '3D Sim', body: 'Run any play in 3D and watch it through any player’s eyes.', art: 'sim' },
   { goal: 'Save time on film', to: '/film', title: 'Film room', body: 'Drop in game film. It gets cut into plays and tagged for you to confirm.', art: 'film' },
   { goal: 'Organize the depth chart', to: '/depth', title: 'Depth chart', body: 'Drag to reorder. Injured starters get flagged.', art: 'depth' },
-  { goal: 'Run the feeder program', to: '/roster', title: 'Roster', body: 'Every level in one program.', art: 'roster' },
+  { goal: 'Run the feeder program', to: '/roster', title: 'Roster', body: 'Add, import and update players. New players land on the depth chart.', art: 'roster' },
 ]
 
 function greeting() {
@@ -39,9 +39,11 @@ export default function Home() {
   // Next step only nags people who can act on it: a player can't add the roster or draw plays.
   const needRoster = players.length === 0 && can('player')
   const needPlays = plays.length === 0 && ((['O', 'D', 'ST'] as const).some((side) => can('play', side)))
-  const mods = MODS.filter((m) => !NEEDS[m.art] || canRead(role, NEEDS[m.art]!))
+  const multi = team.levels.length > 1
+  const mods = MODS.map((m) => (m.art === 'roster' && multi ? { ...m, body: 'Every level in one program, each with its own depth chart.' } : m)).filter((m) => !NEEDS[m.art] || canRead(role, NEEDS[m.art]!))
   const priority = mods.filter((m) => team.goals.includes(m.goal))
-  const featured = (priority.length ? priority : mods.slice(0, 2)).slice(0, 2)
+  // Always two featured screens: the coach's picks first, topped up in order so the row never has a hole.
+  const featured = [...priority, ...mods.filter((m) => !priority.includes(m))].slice(0, 2)
   const rest = mods.filter((m) => !featured.includes(m))
   const stats: [string, number][] = role === 'player'
     ? [['Plays', plays.length]]
@@ -68,9 +70,10 @@ export default function Home() {
       </dl>
 
       {hurt.length > 0 && (
-        <Link to="/depth" className="mt-6 flex items-center gap-3 border-l-4 border-secondary bg-surface py-3 pr-4 pl-4">
-          <AlertTriangle className="shrink-0 text-secondary-text" />
+        <Link to="/depth" className="mt-6 flex min-h-14 items-center gap-3 border-l-8 border-primary bg-ink py-3 pr-4 pl-4 text-bg">
+          <AlertTriangle className="shrink-0" />
           <span className="flex-1"><b>{nameList(hurt.map((p) => `${p.first} ${p.last}`))}</b> {hurt.length > 1 ? 'are' : 'is'} not fully available. Check the depth chart.</span>
+          <ArrowUpRight className="shrink-0" />
         </Link>
       )}
 
@@ -154,7 +157,34 @@ function Art({ kind, play }: { kind: Mod['art']; play?: Play }) {
       ))}
     </svg>
   )
-  return <div className="size-full" />
+  if (kind === 'depth') return (
+    // Three slots, starters in team color, backups quiet: the depth chart in miniature.
+    <svg viewBox="0 0 400 200" className="size-full" aria-hidden>
+      {['QB', 'RB', 'WR'].map((slot, c) => (
+        <g key={slot} transform={`translate(${30 + c * 125} 28)`}>
+          <text x="0" y="18" fontFamily="Archivo Variable" fontStretch="62%" fontWeight="800" fontSize="24" fill="var(--text)">{slot}</text>
+          <line x1="0" x2="105" y1="26" y2="26" stroke="var(--text)" strokeWidth="2.5" />
+          {[0, 1, 2].map((r) => (
+            <g key={r} transform={`translate(0 ${38 + r * 40})`}>
+              <path d="M0 0h22l6 6v22H0z" fill={r === 0 ? 'var(--primary)' : 'var(--border)'} />
+              <rect x="38" y="10" width={r === 0 ? 60 : 48 - r * 8} height="9" fill={r === 0 ? 'var(--text)' : 'var(--muted)'} opacity={r === 0 ? 0.85 : 0.45} />
+            </g>
+          ))}
+        </g>
+      ))}
+    </svg>
+  )
+  return (
+    // Roster: a rack of jersey numbers.
+    <svg viewBox="0 0 400 200" className="size-full" aria-hidden>
+      {[2, 7, 12, 21, 33, 44, 50, 55, 62, 75, 80, 88].map((n, i) => (
+        <g key={n} transform={`translate(${34 + (i % 6) * 58} ${40 + Math.floor(i / 6) * 66})`}>
+          <path d="M0 0h38l8 8v40H0z" fill={i % 5 === 0 ? 'var(--primary)' : 'var(--surface)'} stroke="var(--border)" strokeWidth="2" />
+          <text x="22" y="34" textAnchor="middle" fontFamily="Archivo Variable" fontStretch="75%" fontWeight="900" fontSize="22" fill={i % 5 === 0 ? 'var(--on-primary)' : 'var(--text)'}>{n}</text>
+        </g>
+      ))}
+    </svg>
+  )
 }
 
 /** No plays yet: a clean whiteboard with just the line of scrimmage and an offensive front waiting for routes. */

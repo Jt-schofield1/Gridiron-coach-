@@ -60,7 +60,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
   const [ghost, setGhost] = useState<string>('')
   const [showKeys, setShowKeys] = useState(false)
   const [saved, setSaved] = useState<'saved' | 'saving'>('saved')
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ text: string; undo?: boolean } | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const mainRef = useRef<HTMLElement>(null)
   const [zoom, setZoom] = useState<Box | null>(null)
@@ -90,9 +90,13 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 2600)
+    const t = setTimeout(() => setToast(null), toast.undo ? 5000 : 2600)
     return () => clearTimeout(t)
   }, [toast])
+  // A toast's Undo takes back the change it reported, so any later edit retires it.
+  const toastPlay = useRef<Play | null>(null)
+  useEffect(() => { toastPlay.current = toast?.undo ? latest.current : null }, [toast])
+  useEffect(() => { if (toastPlay.current && play !== toastPlay.current) setToast(null) }, [play])
 
   // ------------------------------------------------------------ zoom (fit the play to the canvas; frozen while editing so nothing jumps)
   const fitBox = useCallback((aspect: number) => fitAspect(playBounds(latest.current, 3), aspect, 24), [])
@@ -155,7 +159,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
   const selected = sel ? play.players.find((p) => p.id === sel.id) ?? null : null
   const tools = TOOLS_BY_SIDE[play.side]
 
-  const flip = useCallback(() => { commit(mirrorPlay); setToast('Play flipped') }, [commit])
+  const flip = useCallback(() => { commit(mirrorPlay); setToast({ text: 'Play flipped left to right', undo: true }) }, [commit])
 
   const finishDraft = useCallback((d: Draft | null = draft) => {
     if (!d) return
@@ -163,7 +167,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     const path = d.mode === 'drag' ? strokeToPath(d.raw, curve) : d.points
     const a = buildAction(latest.current, d.playerId, d.kind, path, curve)
     if (!a) {
-      if (d.kind === 'man') setToast('End a man line on the receiver to cover')
+      if (d.kind === 'man') setToast({ text: 'End a man line on the receiver to cover' })
       return
     }
     commit((p) => updatePlayer(p, d.playerId, (pl) => addAction(pl, a)))
@@ -268,7 +272,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
         setHist((x) => H.begin(x))
         drag.current = { type: 'player', pointerId: e.pointerId, id: pl.id, startP: p, startAt: pl.at, moved: false }
         setSel({ id: pl.id, action: null })
-        if (!panelOpen || tab === 'player' || window.innerWidth >= 1000) setTab('player')
+        setTab('player') // the panel follows the tap, so a coach sees the player he just picked
         return
       }
       const a = hitAction(p, r * 0.6)
@@ -280,11 +284,11 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     // drawing tools
     const pl = hitPlayer(p, r)
     if (!pl) {
-      setToast('Start on a player: ' + TOOL_INFO[tool].hint)
+      setToast({ text: 'Start on a player: ' + TOOL_INFO[tool].hint })
       return
     }
     const kind = toolKind(tool, pl.team)
-    if (!kind) { setToast(`${TOOL_INFO[tool].label} is for the other side of the ball`); return }
+    if (!kind) { setToast({ text: `${TOOL_INFO[tool].label} is for the other side of the ball` }); return }
     setSel({ id: pl.id, action: null })
     setTab('player')
     setDraft({ playerId: pl.id, kind, mode: 'drag', raw: [pl.at], points: [] })
@@ -362,7 +366,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
       if (readOnly && !(e.key === 'Escape' || e.key === ' ' || ['i', '0', '?'].includes(k))) return
       if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return }
       if (mod && k === 'y') { e.preventDefault(); redo(); return }
-      if (mod && k === 's') { e.preventDefault(); void savePlay(latest.current).then(() => { setSaved('saved'); setToast('Saved') }); return }
+      if (mod && k === 's') { e.preventDefault(); void savePlay(latest.current).then(() => { setSaved('saved'); setToast({ text: 'Saved' }) }); return }
       if (mod) return
       if (e.key === 'Escape') {
         if (draft) setDraft(null)
@@ -428,7 +432,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
         <Button variant="ghost" className="px-3" onClick={onClose} aria-label="Back to playbook">
           <ChevronLeft className="size-5" /><span className="hidden md:inline">Playbook</span>
         </Button>
-        <div className="flex min-w-48 flex-1 basis-56 items-center gap-2">
+        <div className="flex min-w-64 flex-1 basis-80 items-center gap-2">
           {play.callNumber !== undefined && (
             <Jersey n={play.callNumber} size="sm" />
           )}
@@ -437,23 +441,24 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
           ) : (
             <input aria-label="Play name" value={play.name} onChange={(e) => replaceP((p) => ({ ...p, name: e.target.value }))}
               onFocus={() => setHist((h) => H.begin(h))} onBlur={() => setHist((h) => H.end(h))}
-              className="font-display min-h-11 w-full min-w-0 truncate border-b-2 border-transparent bg-transparent px-1 text-3xl outline-none hover:border-line focus:border-primary-ui focus-visible:outline-none" />
+              placeholder="Name this play" enterKeyHint="done" onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+              className="font-display min-h-11 w-full min-w-0 truncate border-b-2 border-dashed border-line bg-transparent px-1 text-3xl outline-none placeholder:text-muted hover:border-ink focus:border-solid focus:border-primary-ui focus-visible:outline-none" />
           )}
-          <span className="hidden shrink-0 text-xs font-medium text-muted lg:inline" aria-live="polite">{readOnly ? 'View only' : saved === 'saving' ? 'Saving…' : 'Saved'}</span>
+          <span className="hidden shrink-0 text-xs font-medium text-muted sm:inline" aria-live="polite" data-testid="save-state">{readOnly ? 'View only' : saved === 'saving' ? 'Saving…' : 'Saved'}</span>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-x-1.5 sm:gap-x-2">
         {!readOnly && <>
-        <IconBtn label="Undo (⌘Z)" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
-        <IconBtn label="Redo (⇧⌘Z)" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
-        <IconBtn label="Flip play (F)" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
+        <IconBtn label="Undo (⌘Z)" text="Undo" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
+        <IconBtn label="Redo (⇧⌘Z)" text="Redo" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
+        <IconBtn label="Flip play (F)" text="Flip" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
         </>}
-        <IconBtn label={zoom ? 'Show whole field (0)' : 'Zoom to play (0)'} onClick={toggleZoom}>{zoom ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}</IconBtn>
+        <IconBtn label={zoom ? 'Show whole field (0)' : 'Zoom to play (0)'} text={zoom ? 'Zoom out' : 'Zoom in'} onClick={toggleZoom}>{zoom ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}</IconBtn>
         <span className="hidden lg:contents"><IconBtn label="Keyboard shortcuts (?)" onClick={() => setShowKeys((s) => !s)}><Keyboard className="size-5" /></IconBtn></span>
         <Slab onClick={toggleAnimate} className="mx-2 min-h-11 px-5 text-lg" aria-label={anim?.playing ? 'Pause animation' : 'Animate play'} data-testid="animate">
           {anim?.playing ? <Pause className="size-5" /> : <PlayIcon className="size-5" />}
           <span className="hidden lg:inline">{anim?.playing ? 'Pause' : 'Animate'}</span>
         </Slab>
-        <IconBtn label={panelOpen ? 'Hide details (I)' : 'Show details (I)'} onClick={() => setPanelOpen((o) => !o)}>
+        <IconBtn label={panelOpen ? 'Hide details (I)' : 'Show details (I)'} text="Details" onClick={() => setPanelOpen((o) => !o)}>
           {panelOpen ? <PanelRightClose className="size-5" /> : <PanelRightOpen className="size-5" />}
         </IconBtn>
         </div>
@@ -556,8 +561,11 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
           <AnimatePresence>
             {toast && (
               <motion.div role="status" initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 16, opacity: 0 }} transition={spring}
-                className={`pointer-events-none absolute inset-x-0 mx-auto w-fit max-w-[90%] border-l-4 border-primary bg-ink px-4 py-2 text-sm font-semibold text-bg shadow-lg ${anim ? 'bottom-24' : 'bottom-4'}`}>
-                {toast}
+                className={`slab-shadow absolute inset-x-0 z-30 mx-auto flex w-fit max-w-[90%] items-center gap-2 border-l-4 border-primary bg-ink py-1 pl-4 pr-1 text-sm font-semibold text-bg ${toast.undo ? 'pointer-events-auto' : 'pointer-events-none'} ${anim ? 'bottom-24' : 'bottom-4'}`}>
+                <span className="py-2">{toast.text}</span>
+                {toast.undo
+                  ? <button type="button" className="min-h-11 px-3 font-bold underline underline-offset-4" onClick={() => { undo(); setToast(null) }}>Undo</button>
+                  : <span className="w-3" />}
               </motion.div>
             )}
           </AnimatePresence>
@@ -585,7 +593,8 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
                     onDelete={onDelete ? () => onDelete(play.id) : undefined} />
                   : selected
                     ? <PlayerPanel play={play} pl={selected} selAction={sel?.action ?? null} setSelAction={(a) => setSel({ id: selected.id, action: a })}
-                      commit={commit} onRemove={() => { commit((p) => removePlayer(p, selected.id)); setSel(null) }} />
+                      commit={commit} onRemove={() => { commit((p) => removePlayer(p, selected.id)); setSel(null); setToast({ text: `Removed ${selected.pos}`, undo: true }) }}
+                      onCleared={() => setToast({ text: `Cleared ${selected.pos}'s assignment`, undo: true })} />
                     : <p className="text-sm text-muted">Tap a player on the field to edit his alignment, assignment and ball role.</p>}
               </div>
               </>}
@@ -599,11 +608,13 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
 
 // ---------------------------------------------------------------- pieces
 
-function IconBtn({ label, children, className = '', ...rest }: { label: string; children: ReactNode; className?: string; onClick?: () => void; disabled?: boolean }) {
+/** `text`: a short visible caption under the icon (the toolbar can't rely on hover tooltips on an iPad). */
+function IconBtn({ label, text, children, className = '', ...rest }: { label: string; text?: string; children: ReactNode; className?: string; onClick?: () => void; disabled?: boolean }) {
   return (
     <motion.button type="button" whileTap={{ scale: 0.92 }} transition={spring} aria-label={label} title={label}
-      className={`inline-flex size-11 shrink-0 items-center justify-center text-ink transition-colors hover:bg-surface-2 disabled:opacity-30 ${className}`} {...rest}>
+      className={`inline-flex shrink-0 items-center justify-center text-ink transition-colors hover:bg-surface-2 disabled:opacity-30 ${text ? 'min-h-12 min-w-12 flex-col gap-0.5 px-1 text-[11px] font-semibold' : 'size-11'} ${className}`} {...rest}>
       {children}
+      {text && <span aria-hidden>{text}</span>}
     </motion.button>
   )
 }
@@ -735,9 +746,9 @@ function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptio
   )
 }
 
-function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
+function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove, onCleared }: {
   play: Play; pl: PlayPlayer; selAction: number | null; setSelAction: (a: number | null) => void
-  commit: (fn: (p: Play) => Play) => void; onRemove: () => void
+  commit: (fn: (p: Play) => Play) => void; onRemove: () => void; onCleared: () => void
 }) {
   const up = (fn: (p: PlayPlayer) => PlayPlayer) => commit((p) => updatePlayer(p, pl.id, fn))
   const upAction = (i: number, fn: (a: Action) => Action) => up((x) => ({ ...x, actions: x.actions.map((a, j) => (j === i ? fn(a) : a)) }))
@@ -757,7 +768,7 @@ function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
       </div>
 
       <Section title="Assignment" aside={pl.actions.length > 0 ? (
-        <button type="button" className="min-h-11 px-2 text-sm font-semibold text-secondary-text" onClick={() => up((x) => ({ ...x, actions: [] }))}>Clear all</button>
+        <button type="button" className="min-h-11 px-2 text-sm font-semibold text-secondary-text" onClick={() => { up((x) => ({ ...x, actions: [] })); onCleared() }}>Clear all</button>
       ) : undefined}>
         {pl.actions.length === 0 && <p className="text-sm text-muted">No assignment yet. Pick a tool on the left and drag from this player.</p>}
         <ul className="border-t border-line">
@@ -768,7 +779,7 @@ function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
                 <div className="flex items-center gap-2">
                   <span className="font-display text-xl">{KIND_LABEL[a.kind]}</span>
                   {a.kind === 'man' && a.target && <span className="text-sm text-muted">on {play.players.find((p) => p.id === a.target)?.pos ?? a.target}</span>}
-                  <span className="text-xs text-muted">{a.kind !== 'man' && a.kind !== 'zone' ? `${a.path.length} pt${a.path.length === 1 ? '' : 's'}` : ''}</span>
+                  {a.kind !== 'man' && a.kind !== 'zone' && <span className="text-sm text-muted">{pathYards(pl, a)} yd</span>}
                   <div className="ml-auto flex items-center gap-1">
                     {a.kind !== 'zone' && a.kind !== 'man' && a.path.length >= 2 && (
                       <button type="button" className="min-h-10 border-2 border-line px-2.5 text-sm font-semibold hover:border-ink"
@@ -780,16 +791,19 @@ function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
                       onClick={(e) => { e.stopPropagation(); up((x) => removeAction(x, i)); setSelAction(null) }}><Trash2 className="size-4" /></button>
                   </div>
                 </div>
+                {selAction === i && a.kind !== 'man' && (
+                  <p className="mt-1 text-sm text-muted">{a.kind === 'zone' ? 'Drag the dot on the field to move the zone.' : 'Drag a dot on the field to reshape it. Double-tap a dot to remove that turn.'}</p>
+                )}
                 {a.kind === 'zone' && (
                   <input className={`${inputCls} mt-2 min-h-10`} value={a.label ?? ''} aria-label="Zone label" onClick={(e) => e.stopPropagation()}
                     onChange={(e) => upAction(i, (x) => ({ ...x, label: e.target.value }))} />
                 )}
                 {a.kind !== 'motion' && (
-                  <div className="mt-2 text-sm text-muted" onClick={(e) => e.stopPropagation()}>
-                    <span className="mb-1 block">Starts</span>
-                    <Segmented label="Start time" value={a.t0 === undefined ? 'snap' : String(a.t0)}
-                      options={[{ id: 'snap', label: 'Snap' }, { id: '0.3', label: '+.3s' }, { id: '0.6', label: '+.6s' }, { id: '1', label: '+1s' }]}
+                  <div className="mt-2 text-sm" onClick={(e) => e.stopPropagation()}>
+                    <span className="mb-1 block font-semibold">When to start</span>
+                    <Segmented label={`When ${pl.pos} goes`} value={startKey(a.t0)} options={startOptions(a.t0)}
                       onChange={(v) => upAction(i, (x) => { const n = { ...x }; if (v === 'snap') delete n.t0; else n.t0 = Number(v); return n })} />
+                    <p className="mt-1 text-muted" data-testid="start-explain">{startExplain(a)}</p>
                   </div>
                 )}
               </div>
@@ -812,6 +826,33 @@ function PlayerPanel({ play, pl, selAction, setSelAction, commit, onRemove }: {
       <Button variant="ghost" className="w-full text-sm text-secondary-text" onClick={onRemove}><Trash2 className="size-4" />Remove player</Button>
     </div>
   )
+}
+
+/** Length of an action's path in yards, from where the player is when it starts. */
+function pathYards(pl: PlayPlayer, a: Action): number {
+  let prev = pl.at, len = 0
+  for (const q of a.path) { len += dist(prev, q); prev = q }
+  return Math.max(1, Math.round(len))
+}
+
+/** Start times as a coach says them. A time the coach (or the library) set to something else keeps its own chip. */
+const START_PRESETS = [0.3, 0.6, 1]
+const startKey = (t0?: number) => (t0 === undefined || t0 === 0 ? 'snap' : String(t0))
+const secs = (t: number) => `${Number(t.toFixed(2))} sec`
+function startOptions(t0?: number) {
+  const opts = [{ id: 'snap', label: 'At the snap' }, ...START_PRESETS.map((t) => ({ id: String(t), label: `${secs(t)} later` }))]
+  if (t0 !== undefined && t0 > 0 && !START_PRESETS.includes(t0)) opts.push({ id: String(t0), label: `${secs(t0)} later` })
+  return opts
+}
+function startExplain(a: Action): string {
+  const t = a.t0 ?? 0
+  if (t <= 0) return a.kind === 'block' ? 'Fires off the ball at the snap.' : 'Moves at the snap, with everyone else.'
+  const wait = `Waits ${secs(t)} after the snap`
+  if (a.kind === 'blitz') return `${wait}, a delayed blitz: lets the line declare its protection first.`
+  if (a.kind === 'block') return `${wait} before blocking, as on a screen or a check-and-release.`
+  if (a.kind === 'run' || a.kind === 'handoff') return `${wait}, a timing step so the back meets the quarterback at the mesh.`
+  if (t >= 1) return `${wait}, as on a screen release or a late check-down.`
+  return `${wait}, a delayed route: he checks his block or lets a defender clear first.`
 }
 
 const KEYS: [string, string][] = [

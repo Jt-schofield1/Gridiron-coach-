@@ -4,7 +4,7 @@ import { useApp } from '../app/store'
 import { authErrorText, completeEmailLink, createCloudTeam, isEmailLink, rememberedEmail, signOut } from '../sync/cloud'
 import { useCloud } from '../sync/state'
 import { Button, Field, inputCls, Slab } from '../ui/kit'
-import { AccountPage, ErrorLine, goDoc, SignInForm, TeamPicker } from './ui'
+import { AccountPage, ErrorLine, goDoc, NotConfigured, SignInForm, TeamPicker } from './ui'
 
 /** /signin: sign in (or finish an emailed sign-in link), then connect this device to a team. */
 export default function SignInPage() {
@@ -59,6 +59,15 @@ export default function SignInPage() {
           <Slab type="submit" disabled={finishing || !confirm.includes('@')} className="justify-self-start">{finishing ? 'Signing in' : 'Sign in'}</Slab>
         </form>
         {err && <ErrorLine>{err}</ErrorLine>}
+      </AccountPage>
+    )
+  }
+
+  if (!configured) {
+    return (
+      <AccountPage title="Your program lives on this device"
+        sub={<p>Your playbook, roster and depth chart are saved on this device and work without a connection. Signing in to share with your staff comes with sync.</p>}>
+        <NotConfigured />
       </AccountPage>
     )
   }

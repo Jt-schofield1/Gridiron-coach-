@@ -12,7 +12,8 @@ import { ColorPicker, TeamPreview } from '../ui/teamLook'
 import { LEVELS, ROLES } from '../data/labels'
 import { ONBOARDING_DRAFT_KEY } from '../data/reset'
 import { useDocumentTitle } from '../app/useDocumentTitle'
-import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, SCHEMES, starterPlays } from '../playbook/formations'
+import { DEFENSE_FRONTS, OFFENSE_FORMATIONS, SCHEMES } from '../playbook/formations'
+import { buildRecommended, recommendedFor } from '../playbook/starter'
 import type { PlayPlayer } from '../playbook/model'
 import { parseRoster } from '../roster/parseRoster'
 import { autoDepth } from '../roster/autoDepth'
@@ -87,7 +88,8 @@ export default function Onboarding() {
     ]
     const players: Player[] = roster.map((p) => ({ ...p, id: uid(), level: levelFor(p, d.levels, topLevel(d.levels)) }))
     const now = Date.now()
-    const plays = starterPlays(d.offense, d.defense).map((p) => ({ ...p, id: uid(), createdAt: now, updatedAt: now }))
+    // A starter book from the library, picked for the scheme and the age of the players.
+    const plays = buildRecommended(recommendedFor(team), [], team.levels, now)
     const depth = d.levels.flatMap((lv) => autoDepth(players, lv))
     await db.transaction('rw', [db.team, db.staff, db.players, db.plays, db.depth], async () => {
       await Promise.all([db.team.clear(), db.staff.clear(), db.players.clear(), db.plays.clear(), db.depth.clear()])
@@ -183,7 +185,7 @@ function StepYou({ d, up }: StepProps) {
 function StepProgram({ d, up }: StepProps) {
   return (
     <div>
-      <H title="Your program" sub="One playbook and terminology from middle school to varsity, with each level's roster kept separate." />
+      <H title="Your program" sub="Coach one level or several. Every level shares your playbook and keeps its own roster and depth chart." />
       <div className="grid max-w-xl gap-5">
         <Field label="School"><input className={inputCls} value={d.school} onChange={(e) => up({ school: e.target.value })} placeholder="Lincoln High School" /></Field>
         <div className="grid grid-cols-2 gap-4">
@@ -212,7 +214,7 @@ function StepColors({ d, up }: StepProps) {
 function StepSchemes({ d, up }: StepProps) {
   return (
     <div>
-      <H title="How you play" sub="We'll load base formations and starter plays so your playbook isn't empty on day one." />
+      <H title="How you play" sub="We'll start your playbook with plays from the library that fit this scheme and the age of your players." />
       <h2 className="mb-3 text-sm font-semibold">Offense</h2>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {SCHEMES.offense.map((s) => <SchemeCard key={s.id} on={d.offense === s.id} name={s.name} blurb={s.blurb} onClick={() => up({ offense: s.id })} players={OFFENSE_FORMATIONS[s.formations[0]]()} />)}
@@ -291,7 +293,7 @@ function StepRoster({ d, up, count, preview }: StepProps & { count: number; prev
     <div>
       <H title="Your roster" sub="Paste straight from Excel, Google Sheets or a Hudl export. We figure out the columns and build your depth chart from it." />
       <div className="grid max-w-2xl gap-3">
-        <textarea aria-label="Roster" className={`${inputCls} min-h-44 py-3 font-mono text-sm`} value={d.rosterText} onChange={(e) => up({ rosterText: e.target.value })}
+        <textarea aria-label="Roster" className={`${inputCls} min-h-44 py-3 text-base [tab-size:14]`} value={d.rosterText} onChange={(e) => up({ rosterText: e.target.value })}
           placeholder={'#\tFirst\tLast\tPos\tGrade\n7\tMarcus\tHill\tQB/S\t11\n55\tDre\tJones\tOL\t12'} />
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 border-2 border-ink px-4 font-semibold hover:bg-ink hover:text-bg">
@@ -331,7 +333,7 @@ function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: n
     `Added ${res.staff} coach${res.staff === 1 ? '' : 'es'} with their permissions`,
     `Loaded ${res.players} players`,
     `Built ${res.depth} depth charts`,
-    `Created ${res.plays} starter plays`,
+    `Added ${res.plays} starter plays from the library`,
     'Your program is ready',
   ] : []
   useEffect(() => {

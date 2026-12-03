@@ -29,7 +29,8 @@ test('the sim runs an offensive play against the team base defense and the picke
   await page.getByRole('button', { name: 'Run it against' }).click()
   const picker = page.getByTestId('defense-picker')
   await expect(picker).toBeVisible()
-  await expect(picker.getByRole('button', { name: 'Our base defense' })).toHaveAttribute('aria-pressed', 'true')
+  // software-rendered CI runners can be busy drawing the field for a while after the click: allow for it
+  await expect(picker.getByRole('button', { name: 'Our base defense' })).toHaveAttribute('aria-pressed', 'true', { timeout: 20000 })
   await picker.getByRole('radiogroup', { name: 'Coverage' }).getByRole('radio', { name: 'Cover 2', exact: true }).click()
   await expect(page.getByText(/^vs 4-3 Over Cover 2$/)).toBeVisible({ timeout: 10000 })
   mark('first pick shown')

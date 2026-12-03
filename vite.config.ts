@@ -16,7 +16,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg', 'icon-180.png'],
+      includeAssets: ['icon.svg', 'icon-180.png', 'icon-maskable-512.png'],
       manifest: {
         name: 'Gridiron Coach',
         short_name: 'Gridiron',
@@ -25,9 +25,14 @@ export default defineConfig({
         orientation: 'any',
         background_color: '#0f172a',
         theme_color: '#0f172a',
+        start_url: '/',
+        scope: '/',
+        // 'any' icons are drawn with their own rounded tile; the maskable one is full-bleed with the ball in
+        // the safe circle, so Android's mask never clips it. iPadOS uses the apple-touch-icon (index.html).
         icons: [
-          { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

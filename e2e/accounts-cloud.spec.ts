@@ -143,7 +143,7 @@ test('head coach turns on sync, invites staff and a player; roles and sync work 
   await head.getByRole('link', { name: 'Roster' }).first().click()
   await head.getByText('Marcus Hill').click()
   await head.getByRole('button', { name: 'Injured' }).click()
-  await head.getByRole('button', { name: 'Save player' }).click()
+  await head.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(oc.getByRole('button', { name: /Marcus Hill/ })).toContainText(/injured/i, { timeout: 20000 })
 
   // ---- a player joins: read-only playbook and depth chart, no roster or film

@@ -18,6 +18,7 @@ const PlaybookPage = lazy(() => import('./playbook/PlaybookPage'))
 const FilmRoom = lazy(() => import('./film/FilmRoom'))
 const SignInPage = lazy(() => import('./accounts/SignInPage'))
 const JoinPage = lazy(() => import('./accounts/JoinPage'))
+const PrintPage = lazy(() => import('./print/PrintPage'))
 
 function Gate({ children }: { children: ReactNode }) {
   const { team, loaded } = useApp()
@@ -34,6 +35,8 @@ const router = createBrowserRouter([
   { path: '/welcome', element: page(<Onboarding />) },
   { path: '/signin', element: page(<SignInPage />) },
   { path: '/join/:teamId/:code', element: page(<JoinPage />) },
+  // Print sheets stand alone (no nav): the page is the paper.
+  { path: '/print/:kind', element: <Gate>{page(<PrintPage />)}</Gate> },
   {
     path: '/', element: <Gate><Shell /></Gate>,
     children: [
@@ -53,5 +56,13 @@ export default function App() {
   const load = useApp((s) => s.load)
   // Know this device's cloud link before deciding where to send it; Firebase itself loads in the background.
   useEffect(() => { void bootCloud().finally(load) }, [load])
+  // Once the first screen is up, fetch the everyday screens in the background so the route
+  // transition reveals a finished page instead of a blank one (film and 3D stay on demand: they're heavy).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void import('./roster/RosterPage'); void import('./roster/DepthPage'); void import('./playbook/PlaybookPage'); void import('./settings/SettingsPage')
+    }, 1200)
+    return () => clearTimeout(t)
+  }, [])
   return <RouterProvider router={router} />
 }

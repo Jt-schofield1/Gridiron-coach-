@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 
-const CLIP = 'src/film/ai/testdata/synth-2plays.mp4'
+import { addFilm } from './filmHelpers'
 
 async function onboard(page: Page) {
   await page.goto('/welcome')
@@ -75,11 +75,7 @@ test('scouting report: tells from tagged film, tap to filter, jump to film, tag,
 
   // Add the opponent's film (no breakdown needed: the coach's tags are what count).
   await page.getByRole('link', { name: 'Film' }).first().click()
-  await page.getByTestId('film-input').setInputFiles(CLIP)
-  await page.getByRole('radio', { name: 'Scouting' }).click()
-  await page.getByPlaceholder('Central Catholic').fill('Central Catholic')
-  await page.getByTestId('save-film').click()
-  await expect(page.getByTestId('breakdown-start')).toBeVisible()
+  await addFilm(page, { opponent: 'Central Catholic', type: 'Scouting', stop: true })
   const filmId = new URL(page.url()).searchParams.get('film')!
   const n = await seedSeason(page, filmId)
   expect(n).toBeGreaterThanOrEqual(60)
@@ -179,11 +175,7 @@ test('scouting report: tells from tagged film, tap to filter, jump to film, tag,
 test('scouting report: empty and untagged states', async ({ page }) => {
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
-  await page.getByTestId('film-input').setInputFiles(CLIP)
-  await page.getByRole('radio', { name: 'Scouting' }).click()
-  await page.getByPlaceholder('Central Catholic').fill('Lakeview')
-  await page.getByTestId('save-film').click()
-  await expect(page.getByTestId('breakdown-start')).toBeVisible()
+  await addFilm(page, { opponent: 'Lakeview', type: 'Scouting', stop: true })
   // Plays found but nothing tagged: suggestions alone never make the sheet.
   const filmId = new URL(page.url()).searchParams.get('film')!
   await page.evaluate(async (filmId) => {
