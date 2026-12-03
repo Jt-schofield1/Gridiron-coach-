@@ -52,6 +52,7 @@ handful of images and one epoch of Nano (teacher Nano), to prove the plumbing. `
 `source_run=<collect run id>` re-runs the held-out check on a GitHub CPU runner for a model a collect
 run already downloaded (about 5 minutes, no GPU), prints a digest of that kernel's log and uploads
 `eval.json`; use it when a kernel trained and exported but its own eval step failed.
+`mode=package` with `source_run` makes the browser file (see "Use the model in the app").
 
 Keys: the kernel needs `ROBOFLOW_API_KEY` (free Roboflow key; without it there is no held-out set and
 no CC BY data) and optionally `DVIDS_API_KEY`. Either attach Kaggle Secrets with those names to the
@@ -122,17 +123,24 @@ training. So:
 
 ## Use the model in the app
 
-```ts
-createRfDetr({
-  modelUrl: '/models/rfdetr-nano-football-384.onnx', // or an R2 URL
-  inputSize: 384,
-  classMap: { 1: 'player' }, // paste classmap.json
-})
-```
+1. Run the workflow with `mode=package`, `source_run=<collect run id>`, a new `name` (e.g.
+   `football-nano-384-v10`) and `commit=true`. It downloads that run's artifact, writes the
+   variants with `training/quantize.py` (fp32, w16 = fp16 weights + Cast, w8 = int8 Conv/MatMul weights
+   + DequantizeLinear, and for comparison full fp16 and dynamic int8), scores each on the held-out split
+   in onnxruntime (`heldout_eval.py --variant`) and in onnxruntime-web WASM (`eval.mjs --modelFile`), and
+   picks the smallest one within 0.01 AP50 of fp32 whose ops all run on WebGPU. If it is at most
+   `max_mb` (50) it commits `public/models/<name>-<variant>.onnx`, its `.json` card (bytes, sha256, class
+   map, held-out numbers), `<name>-ATTRIBUTION.md` and `<name>-licence-manifest.json` to the branch.
+   The run summary has the table for every variant.
+2. Point the tier in `src/film/ai/models.ts` at it: `path`, `bytes`, `sha256` (from the `.json`),
+   `inputSize`, `classMap` (the card's `classmap`) and `training` (credits shown in Settings >
+   Credits). `models.test.ts` checks the committed file against the catalogue byte for byte.
 
 One class: officials are labelled `player` (the pipeline treats `player` and `referee` the same way,
-and the COCO teacher can't tell them apart) and balls are dropped (nothing consumes them).
-Check it in `lab/film-lab.html?detector=rfdetr&model=/models/rfdetr-nano-football-384.onnx`.
+and the COCO teacher can't tell them apart) and balls are dropped (nothing consumes them). The
+export's `labels` output is `[1, 300, 2]`: logit 0 is `player` (`classmap.json` `{"0": "player"}`;
+the training log measures the index offset) and the last is the no-object slot.
+Check it in `lab/film-lab.html?detector=rfdetr` (the default model is the Fast tier).
 
 ## Run by hand (Colab / local GPU)
 
@@ -146,8 +154,10 @@ The coach's own film, labelled, is still the best data there is; add it as anoth
 
 ## Size and speed
 
-- fp32 Nano export is ~108-113 MB. Self-host it, cache it (Cache Storage), consider fp16 on WebGPU.
-- Dynamic int8 quantisation gave a 30 MB file but ran *slower* than fp32 on WASM in our test.
+- fp32 Nano export is ~108-113 MB; int8 weight-only (w8) is 34 MB with the same held-out AP50 and
+  runs ~8% slower than fp32 on WASM (it dequantises the weights each frame). Full fp16 does not
+  load in onnxruntime (mixed-type Conv). Dynamic int8 (39 MB) ran about 1.8x *faster* than fp32 on
+  WASM in run 47037557762 but uses MatMulInteger/DynamicQuantizeLinear, which WebGPU has no kernels for.
 - CPU speeds per tier are in `docs/detector-eval.md`; a fine-tuned model at the same size and input
   runs at the same speed as its baseline tier.
 
