@@ -8,7 +8,7 @@
  *   node scripts/detector/eval.mjs --coco=DIR/_annotations.coco.json --name=set \
  *     [--tiers=fast,balanced,accurate] [--norms=imagenet,none] [--threads=1] [--limit=N] \
  *     [--cache=/tmp/models] [--out=results.json] [--proposals=N] [--modelFile=local.onnx] \
- *     [--tiles=off,r1,r2@1920] [--stretch=16:9]
+ *     [--tiles=off,r1,r2@1920] [--stretch=16:9] [--classmap=classmap.json --label=name]
  *
  * Images are scaled to at most 960 px wide first, like the film pipeline (detectWidth).
  * --tiles compares sliced inference (src/film/ai/tiles.ts, the same code the app runs):
@@ -19,6 +19,7 @@
  * Diagnostics on stderr: categories, ground-truth box sizes, and recall split by box size.
  * Ground truth = every COCO category except balls and Roboflow's root category.
  * Prints one `RESULT {json}` line per tier x normalisation; --out also writes them to a file.
+ * --modelFile + --inputSize + --classmap score a fine-tuned export (training/README.md); --label names it in RESULT.
  * --proposals=N prints the first N images as base64 JPEGs with numbered boxes (for hand-checking labels).
  *
  * Needs Node >= 22.18 (runs the .ts sources with type stripping) and `sharp` (Apache-2.0),
@@ -100,9 +101,19 @@ async function loadImage(im, maxWidth = DETECT_WIDTH) {
 }
 
 // ---------- models
-const modelOverride = arg('modelFile') // smoke tests: use this local .onnx for every tier
+const modelOverride = arg('modelFile') // a local .onnx (fine-tuned model, smoke tests) used for every tier
+// classmap.json written by training/train_rfdetr.py ({"<logit index>": "player"|"referee"|"ball"}); default: COCO
+const classMapFile = arg('classmap')
+const customMap = classMapFile ? Object.fromEntries(Object.entries(JSON.parse(readFileSync(classMapFile, 'utf8'))).map(([k, v]) => [Number(k), v])) : null
+const modelLabel = arg('label')
 async function modelFile(tier) {
   if (modelOverride) return modelOverride
+  if (tier.path) {
+    // a model the app serves itself (public/): the committed file, checked against the catalogue
+    const local = join(root, 'public', tier.path)
+    if (!existsSync(local) || statSync(local).size !== tier.bytes) throw new Error(`${local} missing or not ${tier.bytes} bytes (models.ts)`)
+    return local
+  }
   const url = modelUrl(tier)
   const file = join(cacheDir, `${tier.repo.replace('/', '__')}__${tier.file.replace(/\//g, '_')}`)
   if (existsSync(file) && statSync(file).size === tier.bytes) return file
@@ -244,8 +255,9 @@ for (const tierId of tiers) {
     const bx = out[boxName]
     const lg = out[logitName]
     const C = lg.dims[2]
-    const map = C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP
-    return decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player')
+    const map = customMap ?? (modelOverride ? null : tier.classMap) ?? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP)
+    // ground truth counts every person on the field (players and officials), so a referee box is a person too
+    return decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player' || d.cls === 'referee')
   }
   for (const norm of norms) for (const mode of tileModes) {
     const loaded = await loadAll(mode.width)
@@ -280,7 +292,7 @@ for (const tierId of tiers) {
     }
     const sum = summarise(perImage, nGt)
     const r = {
-      set: setName, images: loaded.length, people: nGt, tier: tierId, model: tier.model, inputSize: S, norm, threads,
+      set: setName, images: loaded.length, people: nGt, tier: tierId, model: modelLabel ?? tier.model, inputSize: S, norm, threads,
       tiles: mode.id, passes, frameWidth: mode.width,
       ap50: +sum.ap50.toFixed(4),
       at: Object.fromEntries(Object.entries(sum.at).map(([t, v]) => [t, { ...v, recall: +v.recall.toFixed(4), precision: +v.precision.toFixed(4) }])),

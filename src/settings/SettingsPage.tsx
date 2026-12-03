@@ -13,6 +13,7 @@ import { useApp } from '../app/store'
 import { useDocumentTitle } from '../app/useDocumentTitle'
 import { Button, Chip, Field, Group, HashRule, inputCls, pageCls, Segmented, spring, titleCls } from '../ui/kit'
 import { ColorPicker, TeamPreview } from '../ui/teamLook'
+import Credits from './Credits'
 
 /**
  * Program settings. Every change applies live and saves to this device as it's made.
@@ -114,9 +115,14 @@ export default function SettingsPage() {
 
           {/* A "Sync" section (cloud sign-in and backup) goes here. */}
 
-          <StartOver school={team.school} />
+          <Section title="Credits" sub="Licences and attributions for the 3D players and the film room's AI models.">
+            <div className="grid gap-8">
+              <Credits />
+              <SimCredits />
+            </div>
+          </Section>
 
-          <Credits />
+          <StartOver school={team.school} />
         </div>
 
         <aside aria-label="Preview" className="hidden md:block">
@@ -162,19 +168,18 @@ function SavedNote({ at }: { at: number }) {
   )
 }
 
-/** Licensed work the app ships with (attribution the licences ask for). Details: src/sim3d/ASSETS.md. */
-function Credits() {
+/** Licensed work the 3D players ship with (attribution the licences ask for). Details: src/sim3d/ASSETS.md. */
+function SimCredits() {
   const link = 'font-semibold text-primary-text underline underline-offset-2'
   return (
-    <section className="pt-4 pb-6" aria-label="Credits">
-      <HashRule className="mb-6" />
-      <h2 className="font-display text-4xl">Credits</h2>
-      <ul className="mt-3 max-w-2xl space-y-2 text-muted">
-        <li>3D players: Universal Animation Library by Quaternius (CC0).</li>
+    <div className="grid gap-2 text-sm leading-relaxed">
+      <h3 className="text-base font-semibold">3D players</h3>
+      <ul className="grid list-disc gap-1 pl-5">
+        <li>Bodies: Universal Animation Library by Quaternius (CC0).</li>
         <li>Motion capture: <a className={link} href="http://mocap.cs.cmu.edu" target="_blank" rel="noreferrer">CMU Graphics Lab Motion Capture Database</a>, created with funding from NSF EIA-0196217.</li>
         <li>Backpedal motion: <a className={link} href="https://www.ianxmason.com/100style/" target="_blank" rel="noreferrer">The 100STYLE Dataset – Ian Mason</a>, licensed <a className={link} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, retargeted onto our players.</li>
       </ul>
-    </section>
+    </div>
   )
 }
 

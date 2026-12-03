@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pickAvailableTier } from '../detectorChoice'
-import { modelUrl, TIERS } from './models'
-import { isModelCached, loadModel, MODEL_CACHE, removeModel } from './modelStore'
+import { modelUrl, STOCK, TIERS } from './models'
+import { isModelCached, loadModel, MODEL_CACHE, removeModel, sha256Hex } from './modelStore'
 
 /** Minimal in-memory Cache Storage. */
 function fakeCaches() {
@@ -68,6 +68,21 @@ describe('model store', () => {
     await expect(loadModel(URL_A, 5000, undefined, (async () => streamed(bytes, 2000)) as unknown as typeof fetch)).rejects.toThrow(/got 9000 of 5000/)
   })
 
+  it('checks the sha256 when the catalogue has one: a substituted file of the right size is refused', async () => {
+    const bytes = new Uint8Array(4000).map((_, i) => i % 7)
+    const sha = await sha256Hex(bytes)
+    expect(sha).toMatch(/^[0-9a-f]{64}$/)
+    expect(await loadModel(URL_A, bytes.length, undefined, (async () => streamed(bytes)) as unknown as typeof fetch, sha)).toEqual(bytes)
+    await removeModel(URL_A)
+    const other = bytes.map((b) => b ^ 1)
+    await expect(loadModel(URL_A, bytes.length, undefined, (async () => streamed(other)) as unknown as typeof fetch, sha)).rejects.toThrow(/sha256/)
+    expect(await isModelCached(URL_A)).toBe(false)
+  })
+
+  it('sha256Hex is the standard digest', async () => {
+    expect(await sha256Hex(new TextEncoder().encode('abc'))).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+  })
+
   it('reports HTTP errors', async () => {
     await expect(loadModel(URL_A, 10, undefined, (async () => new Response('no', { status: 404 })) as unknown as typeof fetch)).rejects.toThrow(/HTTP 404/)
   })
@@ -80,21 +95,33 @@ describe('model store', () => {
 })
 
 describe('pickAvailableTier', () => {
-  const store = async (t: keyof typeof TIERS) => (await fc.api.open(MODEL_CACHE)).put(modelUrl(TIERS[t]), new Response('x'))
+  const store = async (url: string) => (await fc.api.open(MODEL_CACHE)).put(url, new Response('x'))
+  const tier = (t: keyof typeof TIERS) => modelUrl(TIERS[t])
   const online = async () => true
   const offline = async () => false
 
   it('uses the chosen tier when it is stored or the host answers', async () => {
-    expect(await pickAvailableTier('balanced', online)).toEqual({ tier: 'balanced', substituted: false })
-    await store('balanced')
-    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'balanced', substituted: false })
+    expect(await pickAvailableTier('balanced', online)).toEqual({ tier: 'balanced', model: TIERS.balanced, substituted: false })
+    await store(tier('balanced'))
+    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'balanced', model: TIERS.balanced, substituted: false })
   })
 
   it('offline: falls back to a stored tier (nearest, smaller first), else the basic detector', async () => {
-    expect(await pickAvailableTier('accurate', offline)).toEqual({ tier: null, substituted: false })
-    await store('fast')
-    expect(await pickAvailableTier('accurate', offline)).toEqual({ tier: 'fast', substituted: true })
-    await store('accurate')
-    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'fast', substituted: true })
+    expect(await pickAvailableTier('accurate', offline)).toEqual({ tier: null, model: null, substituted: false })
+    await store(tier('fast'))
+    expect(await pickAvailableTier('accurate', offline)).toEqual({ tier: 'fast', model: TIERS.fast, substituted: true })
+    await store(tier('accurate'))
+    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'fast', model: TIERS.fast, substituted: true })
+  })
+
+  it('offline, football Fast not stored: the stock Nano stored before it shipped stands in', async () => {
+    await store(modelUrl(STOCK.nanoStock))
+    expect(await pickAvailableTier('fast', offline)).toEqual({ tier: 'fast', model: STOCK.nanoStock, substituted: true })
+    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'fast', model: STOCK.nanoStock, substituted: true })
+    // online, the football model is fetched instead
+    expect(await pickAvailableTier('fast', online)).toEqual({ tier: 'fast', model: TIERS.fast, substituted: false })
+    // and once it is stored, it wins over the stock file
+    await store(tier('fast'))
+    expect(await pickAvailableTier('balanced', offline)).toEqual({ tier: 'fast', model: TIERS.fast, substituted: true })
   })
 })

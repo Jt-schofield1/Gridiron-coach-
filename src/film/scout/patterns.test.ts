@@ -208,7 +208,8 @@ describe('noise', () => {
     // a few false alarms in 30 seasons are expected; dozens would mean it's broken.
     expect(seasonsWithSolid).toBeLessThanOrEqual(8)
     expect(solid).toBeLessThanOrEqual(10)
-  })
+    // 30 full scouts with 60 shuffles each: ~2 s alone, over vitest's 5 s default on a busy CI runner.
+  }, 30_000)
 
   it('without the noise bar the same data would shout fake tells', () => {
     const raw = findTells(noiseSeason(1), { permutations: 0 }).length

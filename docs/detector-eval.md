@@ -55,6 +55,104 @@ The bigger tiers barely help. This is a domain gap: tight clusters of helmeted p
 formation, filmed from far away, that COCO doesn't cover. Fine-tuning on football film (the
 coach's own, after Christmas; training/README.md) is the real fix; no setting closes it.
 
+### Fine-tuned Fast tier on the same 18 held-out images (first result, v8; superseded by v9 below)
+
+Kaggle run v8 (fine-tune workflow push + collect run 47009203183) trained and exported the model, but
+its own held-out step failed on a short baseline download. The check was re-run on CPU from that run's
+artifact by the workflow's `eval` mode, run 47009863485 (`training/heldout_eval.py`, the Python port of
+the browser path above, onnxruntime on CPU). Its baseline row reproduces the `eval.mjs` row above
+exactly, so the two models are compared under the same rules.
+
+| Model | Input | Recall @0.35 | Precision @0.35 | AP50 | Small-box recall @0.35 |
+|---|---|---|---|---|---|
+| Fast tier, stock COCO weights (baseline) | 384 | 54.5% | 74.4% | 0.645 | 46.6% |
+| Fast tier, fine-tuned (v8) | 384 | **77.6%** | **81.7%** | **0.805** | **79.0%** |
+
+Same size and input as the shipped Fast model (113 MB ONNX, about 195 ms/frame for both in
+onnxruntime on the runner's CPU), one output class (person). It finds 23 more people in 100 at the
+app threshold and is right more often, so it beats the tiled baseline's recall (75.4%) without its
+precision loss (52.6%), at a single pass.
+
+How far to trust it: 18 images, 501 people, from one source, and a single training run. That is
+enough to call the gain real (+16 AP50 points, +32 small-box recall points), not enough to rank
+small changes. None of these images or their source were trained on: the nfl-amfb set is only ever
+fetched for evaluation, and the assemble step's pHash check found 0 near-duplicates of held-out images
+in the training set.
+
+What it was trained on (v8, all licence-checked; `licence-manifest.json` in the run artifact):
+
+- One CC BY 4.0 Roboflow set accepted after a manual footage review: high-school press-box/sideline
+  game film, 424 images. Six more licence-clean sets were waiting for review and could not even be
+  sampled (HTTP 429 from Roboflow's export API).
+- Pseudo-labelled US-government public-domain media from Wikimedia Commons (600 photos and 40 videos
+  downloaded; after dedup 595 photos, and 22 clips decoded before the 9000-frame decode cap, with 1214
+  training frames). The teacher ran on 6000 video frames (its budget) plus the photos; only 271 images (899 boxes) survived the filters: 1225 frames were
+  skipped as "not a field" and 1741 boxes were dropped as "off the field".
+- Together 561 training / 134 validation images (8831 / 1764 boxes) plus 241 zoom-out mosaics;
+  training stopped early after 20 of 30 epochs (about 14 minutes on the T4).
+
+Why the pseudo-label yield was low, from the kernel log: most of the 40 videos were not football
+games (a search for "Army Navy" videos brought in band concerts, Ebola-training, hospital, aircraft
+and diving footage; others were trophy ceremonies, a cartoon, and 1903 black-and-white film with no
+green field), and the teacher's frame budget was spent on them in download order: 7 of the 15 clips it
+reached gave any images at all; the photos are mostly close-ups, where the old field test dropped any player wider
+than its smoothing window. The next run filters Commons files by topic, skips non-field video windows
+before the teacher runs (no budget spent), and tests close-up players by the grass around their feet
+(`training/README.md`). The Commons 429s cost time, not data (both caps were reached).
+
+### Shipped: fine-tuned Fast tier v9, int8 weights (34 MB)
+
+Kaggle run v9 (collect run 47036280192) retrained with the filtered Commons data (681 training / 182
+validation images, 9397 / 2026 boxes, 284 mosaics; 0 held-out near-duplicates; 30 epochs, best EMA
+mAP 0.582 at epoch 29). The fine-tune workflow's `package` mode (runs 47037213877 and 47037557762, same
+results and the same sha256 both times) made smaller files with `training/quantize.py` and scored each on
+the same 18 held-out frames, in onnxruntime (Python, CPU) and in onnxruntime-web WASM (the app's runtime
+and decode, `eval.mjs`):
+
+| File | Size | Recall @0.35 | Precision @0.35 | AP50 | AP50, onnxruntime-web WASM | ms/frame CPU / WASM (1 thread) |
+|---|---|---|---|---|---|---|
+| Stock Nano (baseline) | 108.1 MB | 54.5% | 74.4% | 0.645 | 0.645 (eval.mjs above) | 79-107 / 1294 |
+| v9 fp32 export | 113.1 MB | 77.0% | 83.5% | 0.806 | 0.806 | 107 / 1185 |
+| w16: fp16 weights + Cast | 59.7 MB | 77.0% | 83.5% | 0.806 | 0.806 | 109 / 1184 |
+| **w8: int8 Conv/MatMul weights (per channel) + DequantizeLinear, shipped** | **33.5 MB** | **77.0%** | **83.5%** | **0.807** | **0.804** (76.6% / 84.0%) | 143 / 1292 |
+| fp16 (whole graph) | 59.6 MB | does not load (Conv bound to float and float16) | | | | |
+| dyn8: dynamic int8 MatMul | 39.1 MB | 77.5% | 85.3% | 0.807 | 0.812 | 51 / 689 |
+
+(v8 for comparison: 77.6% / 81.7% / 0.805.) Rule: the smallest file within 0.01 AP50 of fp32 in both
+runtimes whose ops all have WebGPU kernels. That is w8: a third of the stock download for +16 AP50
+points. It computes in float32 (weights are dequantised in the graph), so it uses the same kernels as
+fp32 on WASM and WebGPU; the cost is ~8% more time per frame on WASM. dyn8 is ~1.8x faster on WASM but
+its MatMulInteger / DynamicQuantizeLinear have no WebGPU kernels (they would fall back to WASM with GPU
+to CPU copies on every frame), so it was not picked.
+
+Where it is hosted: committed by the workflow to `public/models/football-nano-384-v9-w8.onnx` and served
+by Vercel from the app's own origin (Vercel Hobby limits CLI source uploads to 100 MB; Git deployments
+serve `public/` as static files; GitHub warns above 50 MB, so the workflow refuses anything over 50 MB).
+Next to it: `football-nano-384-v9-w8.json` (bytes, sha256, class map `{"0": "player"}`, these numbers,
+the training model card), `football-nano-384-v9-ATTRIBUTION.md` (CC BY 4.0 credit for "High School
+Football" by Jonathan Kerbelis) and `football-nano-384-v9-licence-manifest.json`. The app checks size
+and sha256 after download, stores it in Cache Storage, and shows the credits in Settings > Credits.
+
+Detector-eval run 47038518185 (the `eval.mjs` sets above, shipped file, WASM in Node):
+
+| Set | Stock Fast (above) recall / precision / AP50 | Football Fast v9 w8 |
+|---|---|---|
+| American football game film, nfl-amfb test (18 frames, 501 people) | 54.5% / 74.4% / 0.645 | **76.6% / 84.0% / 0.804** (small boxes 76.5%, was 46.6%) |
+| Same frames restored to 16:9 | AP50 0.652 | **AP50 0.811**; tiled r1: 82.4% / 80.4% / 0.817 |
+| American football photos, Commons public domain (4 photos, 17 people, close-ups) | 94.1% / 100% / 0.981 | 76.5% / 86.7% / 0.915 (worse) |
+| Soccer broadcast proxy (all 130 frames, 2268 people) | 86.3% / 93.7% / 0.911 | 82.6% / 90.4% / 0.887 (slightly worse) |
+
+Reading: on the film it was made for (wide game film of small, crowded players) the football model is
+far better. On large close-up players in news photos and on soccer it is somewhat worse than the stock
+model: it was trained mostly on wide film and lost a little of COCO's generality. The photo set is 17
+people, so the drop is 3 missed players and 2 false boxes there. On the repo's synthetic test clip
+(cartoon players, `src/film/ai/testdata/synth-2plays.mp4`) it finds few players (lab recall 7.6%); that
+clip is a plumbing test, not film, but it means e2e breakdowns on it produce weak formations.
+
+Screenshots: `docs/screenshots/detector-ft/` (detections on a public-domain 2023 Army-Navy photo from the
+proposals step of run 47038518185; the film room after a breakdown with the shipped model, locally;
+Settings > Credits on laptop and iPad).
+
 ### Wide broadcast frames (soccer proxy): first 40 of 130 test images, 717 labelled people
 
 Football-Player-Detection v3, test split (Augmented Startups, Roboflow Universe, CC BY 4.0,

@@ -75,7 +75,7 @@ function Lab() {
     try {
       const r = await ai.analyze({
         src,
-        detector: detectorKind === 'rfdetr' ? { kind: 'rfdetr', config: { modelUrl: qs.get('model') ?? DEFAULT_MODEL_URL, wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href }, backend: (qs.get('backend') as 'auto') ?? 'auto' } } : { kind: 'blob' },
+        detector: detectorKind === 'rfdetr' ? { kind: 'rfdetr', config: { modelUrl: qs.get('model') ?? DEFAULT_MODEL_URL, ...(qs.get('model') ? { classMap: 'auto', expectedBytes: undefined, expectedSha256: undefined } : {}), wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href }, backend: (qs.get('backend') as 'auto') ?? 'auto' } } : { kind: 'blob' },
         options: { fps: Number(qs.get('fps') ?? 5), maxSegmentSeconds: qs.get('maxsec') ? Number(qs.get('maxsec')) : undefined, wholeFile: qs.get('whole') === '1' },
         onProgress: (p) => setProgress(`${p.stage} ${p.done}/${p.total} ${p.note ?? ''}`),
         onStatus: log,

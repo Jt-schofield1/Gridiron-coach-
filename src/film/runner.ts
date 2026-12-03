@@ -29,6 +29,8 @@ export interface RunState {
   basicReason: string | null
   /** model tier in use when detector === 'model' */
   tier: TierId | null
+  /** the model's name (the tier's own, or the stock Nano standing in for Fast offline) */
+  modelName: string | null
   /** set when the chosen tier wasn't available offline and a stored one stands in */
   tierNote: string | null
   /** model bytes loaded / total while the detector loads */
@@ -101,7 +103,7 @@ export const useRunner = create<RunState>((set, get) => {
     const token = ++runToken
     const live = () => token === runToken
     lastSaved = { stage: '', progress: -1, at: 0 }
-    set({ filmId: film.id, stage: 'loading', progress: 0, detector: null, basicReason: null, tier: null, tierNote: null, download: null, error: null, startedAt: Date.now() })
+    set({ filmId: film.id, stage: 'loading', progress: 0, detector: null, basicReason: null, tier: null, modelName: null, tierNote: null, download: null, error: null, startedAt: Date.now() })
     setStage(film.id, 'loading', 0)
     try {
       const loaded = await loadVideo(film.id, film.media, true)
@@ -109,16 +111,17 @@ export const useRunner = create<RunState>((set, get) => {
       setStage(film.id, 'model', 0.02)
       const caps = await probeDevice()
       const want = effectiveTier(useDetectorChoice.getState().choice, caps)
-      const pick = new URLSearchParams(location.search).get('detector') === 'basic' ? { tier: null, substituted: false } : await pickAvailableTier(want, hostReachable)
+      const pick = new URLSearchParams(location.search).get('detector') === 'basic' ? { tier: null, model: null, substituted: false } : await pickAvailableTier(want, hostReachable)
       if (!live()) return
-      const tier = pick.tier
-      const detector: DetectorSpec = tier
-        ? { kind: 'rfdetr', config: { ...tierConfig(TIERS[tier]), wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href } } }
+      const tier = pick.model ? pick.tier : null
+      const detector: DetectorSpec = pick.model
+        ? { kind: 'rfdetr', config: { ...tierConfig(pick.model), wasmPaths: { wasm: new URL(ortWasmUrl, location.href).href } } }
         : { kind: 'blob' }
       set({
         detector: tier ? 'model' : 'basic',
         tier,
-        tierNote: pick.substituted && tier ? `${TIERS[want].label} isn’t downloaded and the model host can’t be reached, so the stored ${TIERS[tier].label} model is running instead.` : null,
+        modelName: pick.model?.model ?? null,
+        tierNote: pick.substituted && pick.model ? `${TIERS[want].label} isn’t downloaded and the model host can’t be reached, so the stored ${pick.model.label} model is running instead.` : null,
         basicReason: tier ? null : 'The AI player detector couldn’t be downloaded (offline, or the model host is blocked on this network).',
       })
       // Tablets and phones register the field on fewer frames after the snap: same reads, less heat.
@@ -132,7 +135,7 @@ export const useRunner = create<RunState>((set, get) => {
           forceVideoElement,
           onStatus: (s) => {
             if (live() && /unavailable|blob detector/i.test(s)) {
-              set({ detector: 'basic', tier: null, download: null, basicReason: 'The AI player detector couldn’t be loaded on this device.' })
+              set({ detector: 'basic', tier: null, modelName: null, download: null, basicReason: 'The AI player detector couldn’t be loaded on this device.' })
             }
           },
           onDownload: (l, total) => {
@@ -184,7 +187,7 @@ export const useRunner = create<RunState>((set, get) => {
           duration: result.info.duration || film.duration,
           width: fresh.width || result.info.width || undefined,
           height: fresh.height || result.info.height || undefined,
-          analysis: { at: Date.now(), backend: usedTier ? `${TIERS[usedTier].model}, ${result.timings.backend}` : result.timings.backend, basic, tier: usedTier ?? undefined, msPerFrame: result.timings.detectFrames ? Math.round(result.timings.detectMs / result.timings.detectFrames) : undefined, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000), fieldFound },
+          analysis: { at: Date.now(), backend: usedTier ? `${get().modelName ?? TIERS[usedTier].model}, ${result.timings.backend}` : result.timings.backend, basic, tier: usedTier ?? undefined, msPerFrame: result.timings.detectFrames ? Math.round(result.timings.detectMs / result.timings.detectFrames) : undefined, plays: plays.length, seconds: Math.round((Date.now() - get().startedAt) / 1000), fieldFound },
         })
       })
       set({ stage: null, progress: 1, filmId: null })
@@ -204,6 +207,7 @@ export const useRunner = create<RunState>((set, get) => {
     detector: null,
     basicReason: null,
     tier: null,
+    modelName: null,
     tierNote: null,
     download: null,
     startedAt: 0,

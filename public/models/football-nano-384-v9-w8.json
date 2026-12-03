@@ -1,0 +1,209 @@
+{
+ "file": "football-nano-384-v9-w8.onnx",
+ "bytes": 33535324,
+ "sha256": "55f7b233d1d8ec3c0c35ea521ecce975594abb84a59a1c8ca7992a5e50076b7f",
+ "variant": "w8",
+ "source_run": 47036280192,
+ "classmap": {
+  "0": "player"
+ },
+ "opset": 17,
+ "heldout": {
+  "ap50": 0.8066,
+  "recall": 0.7705,
+  "precision": 0.8355,
+  "wasm_ap50": 0.8045,
+  "wasm_recall": 0.7664670658682635,
+  "wasm_precision": 0.8402625820568927
+ },
+ "baseline_heldout": {
+  "ap50": 0.6451,
+  "recall": 0.5449,
+  "precision": 0.7439
+ },
+ "fp32": {
+  "bytes": 113123384,
+  "sha256": "4450a375494877f279f74c997f4b3f4af8b1375a3b0d5a97650edf0df80f1d48",
+  "ap50": 0.8065,
+  "recall": 0.7705,
+  "precision": 0.8355
+ },
+ "model_card": {
+  "base": "RFDETRNano (Apache-2.0), COCO-pretrained",
+  "model": "nano",
+  "resolution": 384,
+  "inputSize": 384,
+  "onnx": "rfdetr-nano-football-384.onnx",
+  "onnx_bytes": 113123384,
+  "onnx_io": {
+   "inputs": [
+    [
+     "input",
+     [
+      1,
+      3,
+      384,
+      384
+     ]
+    ]
+   ],
+   "outputs": [
+    [
+     "dets",
+     [
+      1,
+      300,
+      4
+     ]
+    ],
+    [
+     "labels",
+     [
+      1,
+      300,
+      2
+     ]
+    ]
+   ]
+  },
+  "epochs": 30,
+  "class_names": [
+   "player"
+  ],
+  "classmap": {
+   "0": "player"
+  },
+  "dataset": "/tmp/gc/dataset",
+  "note": "Training data licences: licence-manifest.json; CC BY credits: ATTRIBUTION.md (ship it with the weights).",
+  "dataset_stats": {
+   "train_images": 681,
+   "valid_images": 182,
+   "train_boxes": 9397,
+   "valid_boxes": 2026,
+   "heldout_checked": 863,
+   "heldout_leaks": 0,
+   "mosaics": 284
+  },
+  "params": {
+   "student": "nano",
+   "resolution": 384,
+   "epochs": 30,
+   "batch_size": 8,
+   "grad_accum": 2,
+   "lr": 0.0001,
+   "teacher": "large",
+   "max_frames": 6000,
+   "max_stills": 0,
+   "mosaics": 0.5,
+   "max_mosaics": 0,
+   "smoke": false,
+   "early_stopping": true,
+   "num_workers": 2,
+   "train_hours": 4.0,
+   "sources": "roboflow,commons,dvids",
+   "max_videos": 40,
+   "thumbs": 3,
+   "run": "47012428459",
+   "commit": "92e773408ac9989f181d8fb2b24702e9f174f2c0"
+  },
+  "training_sources": [
+   "jonathan-kerbelis-h8vqg/high-school-football-yyjqo"
+  ],
+  "public_domain_files": 1617,
+  "pseudo_stats": {
+   "frames_run": 2459,
+   "images": 439,
+   "boxes": 1727,
+   "kept": 1727,
+   "grey": 810,
+   "off_field": 2883,
+   "size": 65,
+   "skipped_not_field": 511,
+   "windows_not_field": 138,
+   "frames_not_field": 3354,
+   "teacher_class_ids": {
+    "1": 268104,
+    "32": 10989,
+    "64": 1592,
+    "85": 2725,
+    "47": 660,
+    "67": 576,
+    "62": 3846,
+    "15": 1816,
+    "37": 2415,
+    "31": 3498,
+    "77": 8322,
+    "46": 49,
+    "75": 908,
+    "6": 11075,
+    "7": 1441,
+    "13": 744,
+    "79": 230,
+    "76": 179,
+    "72": 746,
+    "39": 1588,
+    "19": 1009,
+    "60": 77,
+    "40": 3595,
+    "10": 1259,
+    "3": 26525,
+    "8": 11835,
+    "43": 743,
+    "28": 2138,
+    "27": 2782,
+    "34": 915,
+    "4": 583,
+    "18": 491,
+    "41": 732,
+    "33": 1367,
+    "2": 699,
+    "44": 789,
+    "36": 497,
+    "22": 575,
+    "11": 347,
+    "42": 1533,
+    "84": 799,
+    "9": 263,
+    "21": 371,
+    "35": 2043,
+    "38": 807,
+    "53": 220,
+    "88": 724,
+    "23": 189,
+    "24": 17,
+    "5": 1462,
+    "17": 335,
+    "20": 175,
+    "73": 320,
+    "51": 281,
+    "14": 527,
+    "82": 603,
+    "16": 1337,
+    "54": 55,
+    "89": 30,
+    "25": 270,
+    "49": 246,
+    "87": 236,
+    "59": 77,
+    "90": 138,
+    "48": 23,
+    "52": 75,
+    "55": 84,
+    "58": 49,
+    "57": 39,
+    "65": 429,
+    "61": 176,
+    "63": 302,
+    "70": 267,
+    "80": 133,
+    "86": 339,
+    "56": 20,
+    "74": 178,
+    "81": 101,
+    "50": 87,
+    "78": 69
+   }
+  },
+  "epochs_run": 30
+ }
+}

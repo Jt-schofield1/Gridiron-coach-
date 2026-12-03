@@ -117,3 +117,23 @@ test('levels: a middle school coach sees middle school everywhere, and dropping 
   await expect(page.getByText('Varsity', { exact: true })).toHaveCount(0)
   await page.screenshot({ path: `docs/screenshots/${info.project.name}-levels-roster.png` })
 })
+
+test('settings: credits name the football detector and its CC BY 4.0 training data', async ({ page }, info) => {
+  await onboard(page)
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' }).click()
+  const credits = page.getByTestId('credits')
+  await credits.scrollIntoViewIfNeeded()
+  await expect(credits).toContainText('RF-DETR Nano, football')
+  const ccby = credits.getByTestId('credit-dataset').filter({ hasText: 'CC BY 4.0' })
+  await expect(ccby).toContainText('High School Football')
+  await expect(ccby).toContainText('Jonathan Kerbelis')
+  await expect(ccby.getByRole('link', { name: 'High School Football' })).toHaveAttribute('href', 'https://universe.roboflow.com/jonathan-kerbelis-h8vqg/high-school-football-yyjqo')
+  await expect(ccby.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/')
+  // the attribution and model card files the links point to are really served
+  for (const name of ['attribution', 'model card']) {
+    const href = await credits.getByRole('link', { name, exact: true }).getAttribute('href')
+    expect((await page.request.get(href!)).ok()).toBe(true)
+  }
+  await page.waitForTimeout(500)
+  await credits.screenshot({ path: `docs/screenshots/detector-ft/settings-credits-${info.project.name}.png` })
+})

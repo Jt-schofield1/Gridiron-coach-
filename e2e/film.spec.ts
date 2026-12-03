@@ -3,6 +3,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { applyH, invertH, type H3 } from '../src/film/ai/homography'
 import { addFilm, CLIP } from './filmHelpers'
 
+/** Where detector models come from: Hugging Face (stock tiers) and the app's own /models/ (the football Fast tier). */
+const MODEL_HOSTS = /huggingface\.co|hf\.co|\/models\/[^/?]+\.onnx/
+
 const gt = JSON.parse(readFileSync('src/film/ai/testdata/synth-2plays.json', 'utf8')) as {
   width: number; height: number; fieldToImage: H3
 }
@@ -51,7 +54,7 @@ test('film room: drop in a video and get suggestions with no field setup', async
   const proj = info.project.name
   const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-auto-${proj}-${n}.png` }) }
   // Deterministic: block the model host so the built-in detector always runs (CI can reach Hugging Face).
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
   await expect(page.getByTestId('film-empty')).toBeVisible()
@@ -174,7 +177,7 @@ test('film room: drop in a video and get suggestions with no field setup', async
 
 test('film room: drop several files at once; duplicates and non-videos are explained (Finder, or Files in iPad split view)', async ({ page }, info) => {
   test.setTimeout(120_000)
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
   await expect(page.getByTestId('film-empty')).toBeVisible()
@@ -208,7 +211,7 @@ test('film room: drop several files at once; duplicates and non-videos are expla
 
 test('film room: a video that can’t be read says what to do', async ({ page }) => {
   test.setTimeout(90_000)
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
   await page.getByTestId('film-input').setInputFiles({ name: 'broken-export.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(4096, 7) })
@@ -223,7 +226,7 @@ test('film room: a video that can’t be read says what to do', async ({ page })
 })
 
 test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', async ({ page }, info) => {
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
   await addFilm(page, { stop: true })
@@ -233,6 +236,9 @@ test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', as
   // iPad always gets Fast; a laptop gets Balanced only when the browser exposes a WebGPU adapter.
   await expect(page.getByTestId('detector-tier')).toContainText(info.project.name === 'ipad' ? /Auto picks Fast on a tablet/ : /Auto picks (Fast|Balanced)/)
   await expect(page.getByTestId('detector-cache')).toContainText('Downloads once')
+  await picker.getByRole('radio', { name: 'Fast' }).click()
+  await expect(page.getByTestId('detector-tier')).toHaveText('RF-DETR Nano, football, 34 MB.')
+  await expect(page.getByTestId('detector-cache')).toContainText('Downloads once (34 MB)')
   await picker.getByRole('radio', { name: 'Accurate' }).click()
   await expect(page.getByTestId('detector-tier')).toHaveText('RF-DETR Medium, 121 MB.')
   if (info.project.name === 'ipad') await expect(picker.getByRole('note')).toContainText('tablet')
@@ -252,7 +258,7 @@ test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', as
 // runners, which have no GPU). REAL_MODEL_TIER=fast|balanced|accurate picks the tier through the
 // film-room picker, exactly as a coach would.
 test('film room: breakdown with the real AI model', async ({ page }, info) => {
-  test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 and network access to huggingface.co')
+  test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 (and network access to huggingface.co for Balanced/Accurate)')
   test.setTimeout(1_500_000)
   const tier = process.env.REAL_MODEL_TIER ?? 'fast'
   const label = { fast: 'Fast', balanced: 'Balanced', accurate: 'Accurate' }[tier]!
@@ -289,7 +295,7 @@ test('film room: breakdown with the real AI model', async ({ page }, info) => {
   // The model is now stored: the picker says so, and a re-run loads it from the cache with the host blocked.
   await page.getByTestId('detector-settings').click()
   await expect(page.getByTestId('detector-cache')).toContainText('Downloaded, works offline')
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await page.getByRole('dialog').getByRole('button', { name: 'Run again' }).click()
   await expect(page.getByTestId('model-status')).toContainText(label)
   await expect(page.getByTestId('basic-detector')).toHaveCount(0)

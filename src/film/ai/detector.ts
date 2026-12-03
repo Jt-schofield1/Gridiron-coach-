@@ -1,5 +1,5 @@
 import type * as OrtNS from 'onnxruntime-web'
-import { modelUrl, TIERS } from './models'
+import { modelUrl, tierConfig, TIERS } from './models'
 import { type DownloadProgress, loadModel } from './modelStore'
 import { COCO80_CLASSMAP, COCO91_CLASSMAP, decodeDetr, IMAGENET_MEAN, IMAGENET_STD, toTensor } from './preprocess'
 import { detectTiled, type TileOptions } from './tiles'
@@ -13,12 +13,16 @@ import type { Box, DetClass, Pixels } from './types'
  *  - RF-DETR's own `model.export()`:  input `input` [1,3,S,S] -> `dets` [1,Q,4] (cxcywh, 0..1), `labels` [1,Q,C] logits
  *  - HF / transformers.js layout:     input `pixel_values`    -> `pred_boxes` [1,Q,4], `logits` [1,Q,C]
  * A fine-tuned football model drops in by changing `modelUrl` + `classMap`
- * (e.g. {0:'player', 1:'referee', 2:'ball'}); see training/README.md.
+ * (e.g. {0:'player', 1:'referee', 2:'ball'}); see training/README.md. The Fast tier is one:
+ * a single-class export, `labels` [1,300,2], where logit 0 is 'player' (the training run measured
+ * a class index offset of 0) and the last logit is the no-object slot, which no class maps to.
  */
 export interface DetectorConfig {
   modelUrl: string
   /** exact file size from the catalogue (models.ts); checked after download, before caching */
   expectedBytes?: number
+  /** sha256 (hex) from the catalogue, for files we publish; checked after download, before caching */
+  expectedSha256?: string
   /** square input side; RF-DETR Nano = 384 */
   inputSize: number
   /** raw class id -> our class. 'auto' picks COCO-91 or COCO-80 from the logits width. */
@@ -37,18 +41,13 @@ export interface DetectorConfig {
   tiles?: Partial<TileOptions> | null
 }
 
-/** Baseline: the Fast tier (RF-DETR Nano, Apache-2.0). Tiers and device selection live in models.ts. */
+/** Default: the Fast tier (RF-DETR Nano fine-tuned on football, Apache-2.0). Tiers and device selection live in models.ts. */
 export const DEFAULT_MODEL_URL = modelUrl(TIERS.fast)
 
 export const DEFAULT_DETECTOR: DetectorConfig = {
-  modelUrl: DEFAULT_MODEL_URL,
-  expectedBytes: TIERS.fast.bytes,
-  inputSize: TIERS.fast.inputSize,
-  classMap: 'auto',
+  ...tierConfig(TIERS.fast),
   threshold: 0.35,
   backend: 'auto',
-  mean: TIERS.fast.mean,
-  std: TIERS.fast.std,
 }
 
 export interface Detector {
@@ -77,7 +76,7 @@ export async function createRfDetr(cfg: Partial<DetectorConfig> = {}, onProgress
 
   const wantGpu = c.backend === 'webgpu' || (c.backend === 'auto' && (await hasWebGPU()))
   onProgress?.(`loading model ${c.modelUrl}`)
-  const bytes = await loadModel(c.modelUrl, c.expectedBytes, onDownload)
+  const bytes = await loadModel(c.modelUrl, c.expectedBytes, onDownload, fetch, c.expectedSha256)
   onProgress?.(`model ${(bytes.length / 1e6).toFixed(1)} MB; creating ${wantGpu ? 'webgpu' : 'wasm'} session`)
 
   let session: OrtNS.InferenceSession
