@@ -216,6 +216,8 @@ jobs:
           dir=$(dirname "$model")
           mkdir -p /tmp/pkg/variants
           cp "$dir"/*.json /tmp/pkg/ 2>/dev/null || true
+          cp "$dir"/ATTRIBUTION.md /tmp/pkg/ 2>/dev/null || true
+          cat /tmp/pkg/ATTRIBUTION.md 2>/dev/null || echo "::warning::no ATTRIBUTION.md in the artifact"
           cp "$dir"/*.json /tmp/pkg/variants/ 2>/dev/null || true  # model-card.json next to each file for heldout_eval
           echo "MODEL=$model" >> "$GITHUB_ENV"
           size=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['inputSize'])" "$dir/model-card.json")
@@ -311,10 +313,15 @@ jobs:
                   "model_card": card}
           out.with_suffix(".json").write_text(json.dumps(meta, indent=1) + "\n")
           EOF
+          # the data's licences travel with the weights: CC BY credits and the per-source licence decisions
+          for f in ATTRIBUTION.md licence-manifest.json; do
+            [ -f "/tmp/pkg/$f" ] && cp "/tmp/pkg/$f" "public/models/$NAME-$f"
+          done
           sha256sum "$out"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add "$out" "${out%.onnx}.json"
+          git add "$out" "${out%.onnx}.json" public/models/"$NAME"-ATTRIBUTION.md public/models/"$NAME"-licence-manifest.json 2>/dev/null || git add "$out" "${out%.onnx}.json"
+          if git diff --cached --quiet; then echo "public/models/ already has this file"; exit 0; fi
           git commit -q -m "$COMMIT_MESSAGE"
           for i in 1 2 3; do git pull -q --rebase origin "$GITHUB_REF_NAME" && git push -q origin "HEAD:$GITHUB_REF_NAME" && exit 0; sleep 5; done
           exit 1

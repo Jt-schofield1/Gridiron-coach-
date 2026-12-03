@@ -38,3 +38,5 @@ __pycache__/
 training/output/
 training/datasets/
 *.onnx
+# ...except the packaged detector the app serves itself (public/models/, see .github/workflows/finetune.yml mode=package)
+!public/models/*.onnx
