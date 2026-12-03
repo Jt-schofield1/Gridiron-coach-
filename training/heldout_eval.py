@@ -194,23 +194,32 @@ def baseline_tier(tier: str) -> dict[str, Any]:
     return t
 
 
-def fetch_baseline(t: dict[str, Any], cache: Path) -> Path:
+def fetch_baseline(t: dict[str, Any], cache: Path, attempts: int = 5, sleep=time.sleep) -> Path:
+    """Download the pinned baseline file, checking its byte count on every attempt. A short or failed
+    download (HTTP error, reset, truncated body: kernel v8 got one) is deleted and retried with backoff."""
     cache.mkdir(parents=True, exist_ok=True)
     f = cache / f"{t['repo'].replace('/', '__')}__{t['file'].replace('/', '_')}"
     if f.exists() and f.stat().st_size == t["bytes"]:
         return f
-    for attempt in range(4):
+    errors: list[str] = []
+    for attempt in range(attempts):
+        part = f.with_name(f.name + ".part")
         try:
-            with urllib.request.urlopen(t["url"], timeout=600) as r, open(f, "wb") as o:
+            with urllib.request.urlopen(t["url"], timeout=600) as r, open(part, "wb") as o:
                 while chunk := r.read(1 << 20):
                     o.write(chunk)
-            break
-        except OSError as e:
-            print(f"baseline download attempt {attempt + 1} failed: {e}", file=sys.stderr)
-            time.sleep(5 * (attempt + 1))
-    if not f.exists() or f.stat().st_size != t["bytes"]:
-        raise SystemExit(f"baseline model size mismatch for {t['url']}")
-    return f
+            got = part.stat().st_size
+            if got == t["bytes"]:
+                part.replace(f)
+                return f
+            errors.append(f"attempt {attempt + 1}: got {got} bytes, expected {t['bytes']}")
+        except OSError as e:  # urllib.error.HTTPError / URLError, resets and timeouts are all OSErrors
+            errors.append(f"attempt {attempt + 1}: {e}")
+        part.unlink(missing_ok=True)
+        print(f"baseline download {errors[-1]}", file=sys.stderr)
+        if attempt < attempts - 1:
+            sleep(min(120.0, 5.0 * 2**attempt))
+    raise SystemExit(f"baseline model download failed after {attempts} attempts for {t['url']}: " + "; ".join(errors))
 
 
 def evaluate(onnx_path: Path, images: list[dict], size: int, class_map: dict[int, str] | None, label: str) -> dict[str, Any]:
