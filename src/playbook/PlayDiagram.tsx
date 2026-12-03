@@ -62,6 +62,8 @@ export interface DiagramProps extends Omit<SVGProps<SVGSVGElement>, 'viewBox' | 
   ball?: { p: Vec; h: number } | null
   /** Ghosted opposing look drawn under the play (not part of the play). */
   ghost?: PlayPlayer[]
+  /** Drawn on the field, under everything else (e.g. a photo to trace). */
+  underlay?: ReactNode
   svgRef?: Ref<SVGSVGElement>
   children?: ReactNode
   title?: string
@@ -75,7 +77,7 @@ export function diagramBox(play: Pick<Play, 'players'>, view: DiagramProps['view
 
 export function PlayDiagram({
   play, palette = THEME, view = 'full', aspect = 1.6, weight = 1, labels = true, yardLabels = false, positions, dimActions,
-  selectedId, selectedAction, ball, ghost, svgRef, children, title, ...rest
+  selectedId, selectedAction, ball, ghost, underlay, svgRef, children, title, ...rest
 }: DiagramProps) {
   const pal = palette
   const box = diagramBox(play, view, aspect)
@@ -88,6 +90,7 @@ export function PlayDiagram({
       preserveAspectRatio="xMidYMid meet" {...rest}>
       {title && <title>{title}</title>}
       <FieldLayer pal={pal} box={box} sw={sw} yardLabels={yardLabels} />
+      {underlay}
       {ghost && (
         <g opacity={0.28}>
           {ghost.map((pl) => <Glyph key={`g-${pl.id}`} pl={pl} at={pl.at} pal={pal} sw={sw} labels={false} />)}

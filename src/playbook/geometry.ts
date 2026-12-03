@@ -120,6 +120,9 @@ export function mirrorName(s: string): string {
 
 const mirrorVec = (v: Vec): Vec => ({ x: tidy(-v.x), y: v.y })
 
+/** 'pull-r' <-> 'pull-l': one-tap presets that name a side swap with the flip. */
+export const mirrorPresetId = (id: string) => id.replace(/-(r|l)$/, (_, s: string) => (s === 'r' ? '-l' : '-r'))
+
 /** Flip a play left/right. Pure: returns a new play, ids and ball path kept. */
 export function mirrorPlay(play: Play): Play {
   return {
@@ -129,7 +132,7 @@ export function mirrorPlay(play: Play): Play {
     players: play.players.map((pl) => ({
       ...pl,
       at: mirrorVec(pl.at),
-      actions: pl.actions.map((a) => ({ ...a, path: a.path.map(mirrorVec) })),
+      actions: pl.actions.map((a) => ({ ...a, path: a.path.map(mirrorVec), ...(a.dir ? { dir: a.dir === 'R' ? 'L' as const : 'R' as const } : {}), ...(a.preset ? { preset: { ...a.preset, id: mirrorPresetId(a.preset.id) } } : {}) })),
     })),
   }
 }

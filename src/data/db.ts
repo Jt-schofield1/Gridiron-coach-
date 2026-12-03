@@ -18,6 +18,23 @@ export const db = new Dexie('gridiron') as Dexie & {
   outbox: EntityTable<OutboxItem, 'key'>
   /** small key/value store for sync bookkeeping (cloud link, pull cursor) */
   meta: EntityTable<{ key: string; value: unknown }, 'key'>
+  /** photos to trace under a play (src/playbook/Backdrop.tsx); local only, never synced */
+  backdrops: EntityTable<Backdrop, 'id'>
+}
+
+/** A photo under a play in the editor, placed in field yards. id = the play's id. */
+export interface Backdrop {
+  id: string
+  blob: Blob
+  /** pixel size of the stored JPEG */
+  w: number
+  h: number
+  /** centre (field yards) and width (yards) on the field */
+  cx: number
+  cy: number
+  width: number
+  opacity: number
+  updatedAt: number
 }
 
 export interface OutboxItem {
@@ -51,6 +68,11 @@ db.version(2).stores({
 db.version(3).stores({
   outbox: 'key, ts',
   meta: 'key',
+})
+
+// v4: photos to trace (play builder). Additive only, local only.
+db.version(4).stores({
+  backdrops: 'id',
 })
 
 export const uid = () => crypto.randomUUID()
