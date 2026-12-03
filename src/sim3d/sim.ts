@@ -382,6 +382,13 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
   let ballPath: BallEv[] = [...(offense.ballPath ?? [])].sort((a, b) => a.t - b.t)
   const center = findIdx('O', 'C')
   const qb = findIdx('O', 'QB')
+  // the QB does not move until the snap is in his hands: under center it comes up at once, in the gun / pistol
+  // it travels (the same flight time as the snap below). Without this he backed out while the ball was in the air.
+  const snapInHands = center >= 0 && qb >= 0 ? (() => {
+    const c = raw[center].at, q = raw[qb].at
+    const d = Math.hypot(q.x - c.x, q.y - c.y)
+    return d > 2 ? 0.08 + d / 18 : 0.1
+  })() : 0
   if (!ballPath.length && center >= 0 && qb >= 0) ballPath = [{ from: 'C', to: 'QB', t: 0, kind: 'snap' }]
   if (ballPath.length && ballPath[0].kind !== 'snap' && center >= 0 && qb >= 0) ballPath.unshift({ from: 'C', to: 'QB', t: 0, kind: 'snap' })
   // A drawn handoff time is the EXCHANGE: the ball is in the carrier's belly at the mesh at that moment. The
@@ -966,7 +973,8 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
         // drops it on a give. Without this he left the mesh on his keep path before reading, so he was 2+ yd
         // away from the back when the ball was handed off.
         const awaitingRead = next.kind === 'run' && a.act?.kind === 'handoff' && a.act.fake === 'read' && !option
-        if (ready && !busy && !awaitingRead) { a.queue.shift(); startAction(a, next) }
+        const awaitingSnap = a.i === qb && next.kind !== 'motion' && t < snapInHands
+        if (ready && !busy && !awaitingRead && !awaitingSnap) { a.queue.shift(); startAction(a, next) }
       }
       if (!preSnap && a.mode === 'stance') a.mode = 'free'
     }
@@ -1395,11 +1403,11 @@ export function simulate(play: Play, opposing?: Play | null, opts: SimOptions = 
           result = { kind: 'tackle', yards: c.p.y }
           c.down = true
           d.down = true
-          // carrier and tackler slide together a little in the hit direction
-          const slide = mul(dir, Math.min(4, 1.5 + len(c.v) * 0.3))
+          // carrier and tackler are carried a step together in the hit direction, then stop on their feet
+          const slide = mul(dir, Math.min(2.5, 1 + len(c.v) * 0.15))
           c.v = slide
           d.v = slide
-          whistle = t; tail = 2.2
+          whistle = t; tail = 1.6
         }
       }
       const running = car >= 0 && len(agents[car].v) > 2.5

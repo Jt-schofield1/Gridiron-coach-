@@ -705,7 +705,6 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
       if (ov) {
         P.root.position.copy(ov.p)
         P.root.quaternion.copy(ov.q)
-        // the physics capsule stands for the upright body; lay the rig along it
       } else {
         P.root.position.set(sample.x, 0, -sample.y)
         tmp.e.set(0, headingToRotY(sample.heading), 0, 'YXZ')
@@ -752,7 +751,8 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
         for (const k in o) B[k as BoneKey].quaternion.slerp(o[k as BoneKey]!, Math.min(1, w))
       }
       const O = shared.over
-      if (!(sample.flags & FLAG.stance) && !(sample.flags & FLAG.down)) {
+      // (a tackled carrier stays on his feet with the ball tucked: the arm overlays keep running when down)
+      if (!(sample.flags & FLAG.stance)) {
         blend(O.punch, ch[CH.punch])
         blend(O.loaded, ch[CH.loaded])
         blend(O.carryR, ch[CH.carry])
