@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router'
 import { FileUp, Plus, Printer, Search, Upload, Users } from 'lucide-react'
 import { db, uid } from '../data/db'
 import type { Level, Player } from '../data/types'
-import { defaultLevel } from '../data/level'
+import { defaultLevel, rosterExample } from '../data/level'
 import { useApp } from '../app/store'
 import { Button, Chip, Field, Group, inputCls, Jersey, pageCls, Slab, Segmented, spring, Toast, titleCls, type ToastMsg } from '../ui/kit'
 import { useRole } from '../sync/useRole'
@@ -220,7 +220,7 @@ function ImportSheet({ existing, levels, onClose, onDone }: { existing: Player[]
       <label className="mt-4 block">
         <span className="mb-1.5 block font-semibold">Paste from a spreadsheet</span>
         <textarea value={text} onChange={(e) => { setText(e.target.value); setFileName(null) }} rows={6} spellCheck={false}
-          placeholder={'#\tFirst\tLast\tPos\tGrade\n7\tMarcus\tHill\tQB/S\t11'}
+          placeholder={rosterExample(levels)}
           className="w-full resize-y rounded-sm border-2 border-line bg-bg p-3 font-medium outline-none focus:border-primary-ui" />
       </label>
       <div className="mt-2 flex flex-wrap items-center gap-3">

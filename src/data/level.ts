@@ -39,3 +39,12 @@ export function sampleGrades(levels: Level[]): number[] {
   const g = LEVEL_ORDER.filter((l) => levels.includes(l)).flatMap((l) => GRADES[l])
   return g.length ? g : GRADES.varsity
 }
+
+/**
+ * The example rows a roster paste box shows, with grades from the program's own levels
+ * (a middle school coach sees 7th and 8th graders, not juniors and seniors).
+ */
+export function rosterExample(levels: Level[]): string {
+  const g = sampleGrades(levels)
+  return `#\tFirst\tLast\tPos\tGrade\n7\tMarcus\tHill\tQB/S\t${g[g.length - 1]}\n55\tDre\tJones\tOL\t${g[0]}`
+}

@@ -197,7 +197,7 @@ export default function DepthPage() {
       )}
       {/* a chart that exists but lists nobody (no positions matched) still offers Add player in every spot */}
       {(listed || (editable && !!chart && levelPlayers.length > 0)) && (
-        <div className="mt-6 grid gap-x-6 gap-y-7 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-6 grid gap-x-6 gap-y-7 sm:grid-cols-2 xl:grid-cols-3">
           {baseChart.slots.map((s) => {
             const ids = s.playerIds.filter((id) => !!who(id))
             return (
