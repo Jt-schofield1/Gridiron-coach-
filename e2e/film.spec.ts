@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 
 const CLIP = 'src/film/ai/testdata/synth-2plays.mp4'
+/** Where detector models come from: Hugging Face (stock tiers) and the app's own /models/ (the football Fast tier). */
+const MODEL_HOSTS = /huggingface\.co|hf\.co|\/models\/[^/?]+\.onnx/
 const gt = JSON.parse(readFileSync('src/film/ai/testdata/synth-2plays.json', 'utf8')) as {
   width: number; height: number; calibration: { imagePts: { x: number; y: number }[] }
 }
@@ -53,8 +55,9 @@ async function addFilmAndCalibrate(page: Page, shot: (n: string) => Promise<void
 test('film room: add film, set up the field, break down, tag, telestrate, save to playbook, tendencies', async ({ page }, info) => {
   test.setTimeout(180_000)
   const shot = async (n: string) => { await page.waitForTimeout(700); await page.screenshot({ path: `docs/screenshots/film-room-${info.project.name}-${n}.png` }) }
-  // Deterministic: block the model host so the built-in detector always runs (CI can reach Hugging Face).
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  // Deterministic: block the model hosts so the built-in detector always runs (CI can reach Hugging Face,
+  // and the Fast model is served by the app itself).
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await addFilmAndCalibrate(page, shot)
 
@@ -144,7 +147,7 @@ test('film room: drag and drop a video onto the library (laptop)', async ({ page
 })
 
 test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', async ({ page }, info) => {
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await onboard(page)
   await page.getByRole('link', { name: 'Film' }).first().click()
   await page.getByTestId('film-input').setInputFiles(CLIP)
@@ -154,6 +157,9 @@ test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', as
   // iPad always gets Fast; a laptop gets Balanced only when the browser exposes a WebGPU adapter.
   await expect(page.getByTestId('detector-tier')).toContainText(info.project.name === 'ipad' ? /Auto picks Fast on a tablet/ : /Auto picks (Fast|Balanced)/)
   await expect(page.getByTestId('detector-cache')).toContainText('Downloads once')
+  await picker.getByRole('radio', { name: 'Fast' }).click()
+  await expect(page.getByTestId('detector-tier')).toHaveText('RF-DETR Nano, football, 34 MB.')
+  await expect(page.getByTestId('detector-cache')).toContainText('Downloads once (34 MB)')
   await picker.getByRole('radio', { name: 'Accurate' }).click()
   await expect(page.getByTestId('detector-tier')).toHaveText('RF-DETR Medium, 121 MB.')
   if (info.project.name === 'ipad') await expect(picker.getByRole('note')).toContainText('tablet')
@@ -172,7 +178,7 @@ test('film room: player detector picker (Auto / Fast / Balanced / Accurate)', as
 // runners, which have no GPU). REAL_MODEL_TIER=fast|balanced|accurate picks the tier through the
 // film-room picker, exactly as a coach would.
 test('film room: breakdown with the real AI model', async ({ page }, info) => {
-  test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 and network access to huggingface.co')
+  test.skip(!process.env.REAL_MODEL || info.project.name !== 'laptop', 'needs REAL_MODEL=1 (and network access to huggingface.co for Balanced/Accurate)')
   test.setTimeout(1_500_000)
   const tier = process.env.REAL_MODEL_TIER ?? 'fast'
   const label = { fast: 'Fast', balanced: 'Balanced', accurate: 'Accurate' }[tier]!
@@ -207,7 +213,7 @@ test('film room: breakdown with the real AI model', async ({ page }, info) => {
   // The model is now stored: the picker says so, and a re-run loads it from the cache with the host blocked.
   await page.getByTestId('detector-settings').click()
   await expect(page.getByTestId('detector-cache')).toContainText('Downloaded, works offline')
-  await page.route(/huggingface\.co|hf\.co/, (r) => r.abort())
+  await page.route(MODEL_HOSTS, (r) => r.abort())
   await page.getByRole('dialog').getByRole('button', { name: 'Run again' }).click()
   await expect(page.getByTestId('model-status')).toContainText(label)
   await expect(page.getByTestId('basic-detector')).toHaveCount(0)

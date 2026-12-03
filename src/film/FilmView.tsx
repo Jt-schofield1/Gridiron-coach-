@@ -181,7 +181,7 @@ const STAGES: { id: Stage; label: string }[] = [
 
 /** Scoreboard-style progress: a broadcast bar, the drive down the field, and the stage list. */
 function Breakdown({ film }: { film: Film }) {
-  const { stage, progress, detector, basicReason, tier, tierNote, download, startedAt, cancel } = useRunner()
+  const { stage, progress, detector, basicReason, tier, modelName, tierNote, download, startedAt, cancel } = useRunner()
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500)
@@ -215,7 +215,7 @@ function Breakdown({ film }: { film: Film }) {
         </ol>
         {detector === 'model' && tier && (
           <div className="mx-6 mb-4 flex flex-col gap-2" data-testid="model-status">
-            <p className="text-sm font-semibold text-muted">Detector: <span className="text-ink">{TIERS[tier].label}</span> ({TIERS[tier].model})</p>
+            <p className="text-sm font-semibold text-muted">Detector: <span className="text-ink">{TIERS[tier].label}</span> ({modelName ?? TIERS[tier].model})</p>
             {stage === 'model' && download && download.loaded < download.total && (
               <div data-testid="model-download">
                 <p className="text-sm text-muted" aria-live="polite">Downloading {megabytes(download.loaded)} of {megabytes(download.total)} MB. Only the first time; after that it works offline.</p>

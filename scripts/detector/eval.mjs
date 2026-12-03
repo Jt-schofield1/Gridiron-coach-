@@ -108,6 +108,12 @@ const customMap = classMapFile ? Object.fromEntries(Object.entries(JSON.parse(re
 const modelLabel = arg('label')
 async function modelFile(tier) {
   if (modelOverride) return modelOverride
+  if (tier.path) {
+    // a model the app serves itself (public/): the committed file, checked against the catalogue
+    const local = join(root, 'public', tier.path)
+    if (!existsSync(local) || statSync(local).size !== tier.bytes) throw new Error(`${local} missing or not ${tier.bytes} bytes (models.ts)`)
+    return local
+  }
   const url = modelUrl(tier)
   const file = join(cacheDir, `${tier.repo.replace('/', '__')}__${tier.file.replace(/\//g, '_')}`)
   if (existsSync(file) && statSync(file).size === tier.bytes) return file
@@ -249,7 +255,7 @@ for (const tierId of tiers) {
     const bx = out[boxName]
     const lg = out[logitName]
     const C = lg.dims[2]
-    const map = customMap ?? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP)
+    const map = customMap ?? (modelOverride ? null : tier.classMap) ?? (C >= 91 ? COCO91_CLASSMAP : COCO80_CLASSMAP)
     // ground truth counts every person on the field (players and officials), so a referee box is a person too
     return decodeDetr(bx.data, lg.data, bx.dims[1], C, map, px.width, px.height, 0.05).filter((d) => d.cls === 'player' || d.cls === 'referee')
   }

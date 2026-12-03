@@ -37,10 +37,11 @@ async function persist() {
 
 /**
  * The model's bytes: from the cache, else downloaded (streamed, reporting
- * progress) and then cached. `expectedBytes` guards against truncated or
- * substituted files; a mismatch is an error and nothing is cached.
+ * progress) and then cached. `expectedBytes` (and `expectedSha256`, for files
+ * we publish ourselves) guard against truncated or substituted files; a
+ * mismatch is an error and nothing is cached.
  */
-export async function loadModel(url: string, expectedBytes?: number, onProgress?: DownloadProgress, fetcher: typeof fetch = fetch): Promise<Uint8Array> {
+export async function loadModel(url: string, expectedBytes?: number, onProgress?: DownloadProgress, fetcher: typeof fetch = fetch, expectedSha256?: string): Promise<Uint8Array> {
   const cache = hasCaches() ? await caches.open(MODEL_CACHE).catch(() => null) : null
   const hit = await cache?.match(url)
   if (hit) {
@@ -82,6 +83,11 @@ export async function loadModel(url: string, expectedBytes?: number, onProgress?
   }
   onProgress?.(bytes.length, total || bytes.length)
   if (expectedBytes && bytes.length !== expectedBytes) throw new Error(`model download incomplete: got ${bytes.length} of ${expectedBytes} bytes from ${url}`)
+  // crypto.subtle needs a secure context (https or localhost); a plain-http LAN dev server keeps the size check only
+  if (expectedSha256 && globalThis.crypto?.subtle) {
+    const got = await sha256Hex(bytes)
+    if (got !== expectedSha256.toLowerCase()) throw new Error(`model download corrupt: sha256 ${got} is not the catalogue's ${expectedSha256} for ${url}`)
+  }
 
   if (cache) {
     try {
@@ -93,6 +99,11 @@ export async function loadModel(url: string, expectedBytes?: number, onProgress?
     }
   }
   return bytes
+}
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource))
+  return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 function concat(parts: Uint8Array[], n: number) {

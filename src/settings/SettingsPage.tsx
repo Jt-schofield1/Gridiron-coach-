@@ -13,6 +13,7 @@ import { useApp } from '../app/store'
 import { useDocumentTitle } from '../app/useDocumentTitle'
 import { Button, Chip, Field, Group, HashRule, inputCls, Segmented, spring } from '../ui/kit'
 import { ColorPicker, TeamPreview } from '../ui/teamLook'
+import Credits from './Credits'
 
 /**
  * Program settings. Every change applies live and saves to this device as it's made.
@@ -113,6 +114,10 @@ export default function SettingsPage() {
           </Section>
 
           {/* A "Sync" section (cloud sign-in and backup) goes here. */}
+
+          <Section title="Credits" sub="Licences and attributions for the AI models in the film room.">
+            <Credits />
+          </Section>
 
           <StartOver school={team.school} />
         </div>
