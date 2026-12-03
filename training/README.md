@@ -10,7 +10,7 @@ ONNX file that drops straight into the browser engine.
 
 Everything runs inside one private Kaggle kernel on a free T4 (Kaggle kernels have internet), so a run
 costs no GitHub Actions time beyond a minute to launch it. Start, check and collect it from any machine
-with the Kaggle CLI, or from Actions (`.github/workflows/finetune.yml`, `mode` = push / collect / smoke):
+with the Kaggle CLI, or from Actions (`.github/workflows/finetune.yml`, `mode` = push / collect / smoke / eval):
 
 ```
 python training/kaggle/launch.py push [--student nano --resolution 384 --epochs 30]   # ~1 min, returns at once
@@ -37,10 +37,10 @@ Kaggle kernel (kernel.py)
 | --- | --- | --- |
 | Fetch | `fetch.py` | Runs every data step below in order inside the kernel (or on any machine with network + ffmpeg). |
 | Held-out hashes | `leakage.py hash` | pHash of every held-out eval image (nfl-amfb test split, the Commons photos in `scripts/detector/commons-pd.json`). |
-| CC BY sets | `sources/roboflow_ccby.py` | Reads each candidate's licence from the Roboflow API, vets it (`licences.py`), downloads COCO, maps every person class to `player`, drops balls, dedups across sets by pHash, drops anything near a held-out image. Writes `roboflow-manifest.json` and `ATTRIBUTION.md`. `--thumbs N` prints sample frames to the log for a human footage check. |
-| PD media | `sources/commons.py`, `sources/dvids.py` | MediaWiki / DVIDS search; licence verified **per file** from `extmetadata` (PD-USGov template or category, no "courtesy" or network credit). DVIDS only runs when `DVIDS_API_KEY` is set. Commons downloads are spaced 1.5 s apart, honour Retry-After, fetch 720p/480p transcodes of videos, and stop (keeping what they have) after 6 files in a row get HTTP 429 or after 45 min. |
+| CC BY sets | `sources/roboflow_ccby.py` | Reads each candidate's licence from the Roboflow API, vets it (`licences.py`), downloads COCO, maps every person class to `player`, drops balls, dedups across sets by pHash, drops anything near a held-out image. Writes `roboflow-manifest.json` and `ATTRIBUTION.md`. `--thumbs N` prints sample frames to the log for a human footage check; review-only sets are fetched after the sets used for training, so export-API rate limits (HTTP 429) cannot cost training data. |
+| PD media | `sources/commons.py`, `sources/dvids.py` | MediaWiki / DVIDS search; licence verified **per file** from `extmetadata` (PD-USGov template or category, no "courtesy" or network credit); title, description or categories must mention football. DVIDS only runs when `DVIDS_API_KEY` is set. Commons downloads are spaced 1.5 s apart, honour Retry-After, fetch 720p/480p transcodes of videos, and stop (keeping what they have) after 6 files in a row get HTTP 429 or after 45 min. |
 | Frames | `frames.py` | ffmpeg at 10 fps (tracking), shot cuts by pHash jumps, every 5th frame (2 fps) is a training candidate; dedup + held-out check. |
-| Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: frames under 25% field skipped; boxes with under 30% of their bottom half on the field dropped; ByteTrack (`supervision`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
+| Pseudo-labels | `pseudolabel.py` | Teacher RF-DETR Large on the full frame, its flip and a 3x2 tile grid (25% overlap); weighted box fusion (`ensemble-boxes`) with scores rescaled by how many passes could see the box. Filters: video windows with no field in their training frames skipped before the teacher runs (no frame budget spent); frames where under 25% of the area outside the person boxes is field skipped; boxes dropped unless 30% of their bottom half, or half the band around their feet (close-ups), is on the field; ByteTrack (`supervision`) keeps >= 0.5, keeps 0.2-0.5 only on tracks >= 8 frames at 10 fps, interpolates gaps <= 3; boxes far off their row band's median height and unconfirmed boxes are painted grey. Split by source game. |
 | Assemble | `assemble.py`, `augment.py` | Merges the CC BY sets and pseudo-labels, **fails the build** if any image is within 8 bits of a held-out image, then adds zoom-out mosaics: 2-4 images downscaled 0.1-0.5x onto a field-coloured canvas, with flip, brightness and motion blur. |
 | Train + export | `train_rfdetr.py` | Student RF-DETR Nano (384) or Small (512) from COCO weights; RF-DETR's own flip + multi-scale aug on top; `model.export(shape=(S,S), opset_version=17)`; `classmap.json` from the logits. |
 | Eval | `heldout_eval.py` | In the kernel: a Python port of `scripts/detector/eval.mjs`'s browser path (toTensor, decodeDetr, IoU 0.5 greedy matching, AP50), baseline tier (pinned file from `models.ts`) vs the fine-tuned ONNX on the held-out nfl-amfb test split. `eval.mjs --modelFile --classmap` gives the same comparison in Node. |
@@ -48,7 +48,10 @@ Kaggle kernel (kernel.py)
 Run options: `student` (nano/small), `resolution` (384/512), `epochs`, `sources`, `teacher`,
 `max_frames`, `max_videos`, `thumbs`. A Kaggle GPU session is capped at 12 h; training is capped at
 `train_hours` (4 h) by trimming epochs. `mode=smoke` runs the same kernel on a GitHub CPU runner with a
-handful of images and one epoch of Nano (teacher Nano), to prove the plumbing.
+handful of images and one epoch of Nano (teacher Nano), to prove the plumbing. `mode=eval` with
+`source_run=<collect run id>` re-runs the held-out check on a GitHub CPU runner for a model a collect
+run already downloaded (about 5 minutes, no GPU), prints a digest of that kernel's log and uploads
+`eval.json`; use it when a kernel trained and exported but its own eval step failed.
 
 Keys: the kernel needs `ROBOFLOW_API_KEY` (free Roboflow key; without it there is no held-out set and
 no CC BY data) and optionally `DVIDS_API_KEY`. Either attach Kaggle Secrets with those names to the

@@ -55,6 +55,51 @@ The bigger tiers barely help. This is a domain gap: tight clusters of helmeted p
 formation, filmed from far away, that COCO doesn't cover. Fine-tuning on football film (the
 coach's own, after Christmas; training/README.md) is the real fix; no setting closes it.
 
+### Fine-tuned Fast tier on the same 18 held-out images (first result)
+
+Kaggle run v8 (fine-tune workflow push + collect run 47009203183) trained and exported the model, but
+its own held-out step failed on a short baseline download. The check was re-run on CPU from that run's
+artifact by the workflow's `eval` mode, run 47009863485 (`training/heldout_eval.py`, the Python port of
+the browser path above, onnxruntime on CPU). Its baseline row reproduces the `eval.mjs` row above
+exactly, so the two models are compared under the same rules.
+
+| Model | Input | Recall @0.35 | Precision @0.35 | AP50 | Small-box recall @0.35 |
+|---|---|---|---|---|---|
+| Fast tier, stock COCO weights (baseline) | 384 | 54.5% | 74.4% | 0.645 | 46.6% |
+| Fast tier, fine-tuned (v8) | 384 | **77.6%** | **81.7%** | **0.805** | **79.0%** |
+
+Same size and input as the shipped Fast model (113 MB ONNX, about 195 ms/frame for both in
+onnxruntime on the runner's CPU), one output class (person). It finds 23 more people in 100 at the
+app threshold and is right more often, so it beats the tiled baseline's recall (75.4%) without its
+precision loss (52.6%), at a single pass.
+
+How far to trust it: 18 images, 501 people, from one source, and a single training run. That is
+enough to call the gain real (+16 AP50 points, +32 small-box recall points), not enough to rank
+small changes. None of these images or their source were trained on: the nfl-amfb set is only ever
+fetched for evaluation, and the assemble step's pHash check found 0 near-duplicates of held-out images
+in the training set.
+
+What it was trained on (v8, all licence-checked; `licence-manifest.json` in the run artifact):
+
+- One CC BY 4.0 Roboflow set accepted after a manual footage review: high-school press-box/sideline
+  game film, 424 images. Six more licence-clean sets were waiting for review and could not even be
+  sampled (HTTP 429 from Roboflow's export API).
+- Pseudo-labelled US-government public-domain media from Wikimedia Commons (600 photos and 40 videos
+  downloaded; after dedup 595 photos, and 22 clips decoded before the 9000-frame decode cap, with 1214
+  training frames). The teacher ran on 6000 video frames (its budget) plus the photos; only 271 images (899 boxes) survived the filters: 1225 frames were
+  skipped as "not a field" and 1741 boxes were dropped as "off the field".
+- Together 561 training / 134 validation images (8831 / 1764 boxes) plus 241 zoom-out mosaics;
+  training stopped early after 20 of 30 epochs (about 14 minutes on the T4).
+
+Why the pseudo-label yield was low, from the kernel log: most of the 40 videos were not football
+games (a search for "Army Navy" videos brought in band concerts, Ebola-training, hospital, aircraft
+and diving footage; others were trophy ceremonies, a cartoon, and 1903 black-and-white film with no
+green field), and the teacher's frame budget was spent on them in download order: 7 of the 15 clips it
+reached gave any images at all; the photos are mostly close-ups, where the old field test dropped any player wider
+than its smoothing window. The next run filters Commons files by topic, skips non-field video windows
+before the teacher runs (no budget spent), and tests close-up players by the grass around their feet
+(`training/README.md`). The Commons 429s cost time, not data (both caps were reached).
+
 ### Wide broadcast frames (soccer proxy): first 40 of 130 test images, 717 labelled people
 
 Football-Player-Detection v3, test split (Augmented Startups, Roboflow Universe, CC BY 4.0,
