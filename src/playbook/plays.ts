@@ -81,3 +81,53 @@ export function usePlays(): Play[] | undefined {
 
 export const savePlay = (p: Play) => db.plays.put({ ...p, updatedAt: Date.now() })
 export const deletePlay = (id: string) => db.plays.delete(id)
+
+// ---------------------------------------------------------------- spin-offs (play families)
+
+/** The base play of `play`'s family (itself when it is a base play). */
+export const familyRoot = (play: Pick<Play, 'id' | 'parentId'>) => play.parentId ?? play.id
+
+/** Base play first, then its variations oldest first. */
+export function familyOf(plays: Play[], play: Pick<Play, 'id' | 'parentId'>): Play[] {
+  const root = familyRoot(play)
+  const fam = plays.filter((p) => p.id === root || p.parentId === root)
+  return fam.sort((a, b) => (a.id === root ? -1 : b.id === root ? 1 : a.createdAt - b.createdAt))
+}
+
+/**
+ * A spin-off: a copy linked to the family's base play. Named "<base> 2", "<base> 3"... until the coach
+ * names it; the name is what changes most often ("Power Rt Boot", "Mesh Wheel").
+ */
+export function makeVariation(play: Play, all: Play[], now = Date.now(), changes: Partial<Play> = {}): Play {
+  const root = familyRoot(play)
+  const base = all.find((p) => p.id === root) ?? play
+  const n = all.filter((p) => p.parentId === root).length + 2
+  const copy = duplicatePlay(play, all, now, '')
+  const { libraryId: _l, ...rest } = copy
+  return { ...rest, name: `${base.name} ${n}`, parentId: root, tags: play.tags.filter((t) => t !== 'library'), ...changes }
+}
+
+/**
+ * Order a filtered list so each family sits together: the base play where it falls, its variations
+ * right under it. A variation whose base is filtered out stays where it is.
+ */
+export function groupFamilies(list: Play[]): Play[] {
+  const ids = new Set(list.map((p) => p.id))
+  const kids = new Map<string, Play[]>()
+  for (const p of list) if (p.parentId && ids.has(p.parentId)) kids.set(p.parentId, [...(kids.get(p.parentId) ?? []), p])
+  const out: Play[] = []
+  for (const p of list) {
+    if (p.parentId && ids.has(p.parentId)) continue
+    out.push(p, ...(kids.get(p.id) ?? []).sort((a, b) => a.createdAt - b.createdAt))
+  }
+  return out
+}
+
+/** Deleting a base play promotes its oldest variation to base so the family stays together. */
+export function reparentAfterDelete(plays: Play[], deletedId: string): Play[] {
+  const kids = plays.filter((p) => p.parentId === deletedId).sort((a, b) => a.createdAt - b.createdAt)
+  if (!kids.length) return []
+  const [head, ...rest] = kids
+  const { parentId: _p, ...promoted } = head
+  return [promoted as Play, ...rest.map((p) => ({ ...p, parentId: head.id }))]
+}

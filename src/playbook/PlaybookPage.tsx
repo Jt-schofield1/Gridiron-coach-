@@ -1,5 +1,5 @@
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, ListChecks, Plus, Printer, Search, Trash2, X } from 'lucide-react'
+import { BookOpen, Copy, Download, Ellipsis, FlipHorizontal2, GitBranchPlus, Import, ListChecks, Plus, Printer, Search, Trash2, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { db } from '../data/db'
@@ -16,10 +16,13 @@ import { PlayDiagram } from './PlayDiagram'
 import { PlayEditor } from './PlayEditor'
 import { LibraryBrowser } from './LibraryBrowser'
 import { Sheet } from './Sheet'
+import { ImportSheet } from './ImportSheet'
+import { reformPlay } from './reform'
 import { useRole } from '../sync/useRole'
 import { SIDE_LABEL, writableSides } from '../sync/roles'
 import {
   BLANK, EMPTY_FILTER, allFormations, allTags, deletePlay, duplicatePlay, filterPlays, formationPlayers, formationsFor, newPlay, savePlay, usePlays,
+  familyOf, groupFamilies, makeVariation, reparentAfterDelete,
   type PlayFilter,
 } from './plays'
 
@@ -49,8 +52,12 @@ export default function PlaybookPage() {
     : snap?.id === openId ? snap
     : plays?.find((p) => p.id === openId) ?? (fresh?.id === openId ? fresh : null)
   if (editing && editing !== snap) setSnap(editing) // pin it (render-time state update, React's derived-state pattern)
-  const setEditing = (p: Play | null) => {
-    if (p) {
+  const setEditing = (p: Play | null, swap = false) => {
+    if (p && swap) {
+      // moving between plays inside the editor (spin-offs): replace, so Back still goes to the playbook
+      setFresh(p)
+      setParams((q) => { const n = new URLSearchParams(q); n.set('play', p.id); return n }, { replace: true, state: loc.state })
+    } else if (p) {
       setFresh(p)
       setParams((q) => { const n = new URLSearchParams(q); n.set('play', p.id); return n }, { state: { openedFromList: true } })
     } else if ((loc.state as { openedFromList?: boolean } | null)?.openedFromList) {
@@ -70,7 +77,7 @@ export default function PlaybookPage() {
   useEffect(() => {
     if (missing) setParams((q) => { const n = new URLSearchParams(q); n.delete('play'); return n }, { replace: true })
   }, [missing, setParams])
-  const [sheet, setSheet] = useState<'new' | 'export' | 'recommended' | null>(null)
+  const [sheet, setSheet] = useState<'new' | 'export' | 'recommended' | 'import' | null>(null)
   const [toast, setToast] = useState<ToastMsg | null>(null)
   const clearToast = useCallback(() => setToast(null), [])
   // A sheet or the editor opening retires the list's toast, so it never sits on top of either.
@@ -82,14 +89,33 @@ export default function PlaybookPage() {
     ? 'Your coaches draw the plays.'
     : `Only the ${SIDE_LABEL[side].toLowerCase()} staff can change this play.`
 
-  const list = useMemo(() => filterPlays(plays ?? [], filter), [plays, filter])
+  const list = useMemo(() => groupFamilies(filterPlays(plays ?? [], filter)), [plays, filter])
+  const byId = useMemo(() => new Map((plays ?? []).map((p) => [p.id, p])), [plays])
+  const kids = useMemo(() => { const m = new Map<string, number>(); for (const p of plays ?? []) if (p.parentId) m.set(p.parentId, (m.get(p.parentId) ?? 0) + 1); return m }, [plays])
   const tags = useMemo(() => allTags(plays ?? []), [plays])
   const formations = useMemo(() => allFormations((plays ?? []).filter((p) => filter.side === 'all' || p.side === filter.side)), [plays, filter.side])
 
   const remove = async (p: Play) => {
-    await deletePlay(p.id)
+    // a base play's variations stay a family: the oldest one becomes the new base
+    const all = plays ?? []
+    const before = all.filter((x) => x.parentId === p.id)
+    const after = reparentAfterDelete(all, p.id)
+    await db.transaction('rw', db.plays, async () => { await deletePlay(p.id); if (after.length) await db.plays.bulkPut(after) })
     if (editing?.id === p.id) setEditing(null)
-    setToast({ text: `Deleted ${p.name}`, action: { label: 'Undo', run: () => void savePlay(p) } })
+    setToast({ text: `Deleted ${p.name}`, action: { label: 'Undo', run: () => void db.plays.bulkPut([p, ...before]) } })
+  }
+  /** A spin-off of `p` (optionally run from another formation); opens it in the editor. */
+  const vary = async (p: Play, formation?: string, open = false) => {
+    let v = makeVariation(p, plays ?? [], Date.now())
+    if (formation) {
+      const r = reformPlay(v, formation)
+      if (!r) { setToast({ text: `Can't move this play to ${formation}` }); return null }
+      v = { ...r.play, name: `${r.play.name}` === v.name ? `${v.name} (${formation})` : r.play.name, id: v.id, parentId: v.parentId, callNumber: v.callNumber }
+    }
+    await savePlay(v)
+    if (open) setEditing(v, true)
+    else setToast({ text: `Variation saved as ${v.name}`, action: { label: 'Open', run: () => setEditing(v) } })
+    return v
   }
   const duplicate = async (p: Play, flip = false) => {
     let copy = duplicatePlay(p, plays ?? [], Date.now(), flip ? '' : ' (copy)')
@@ -126,6 +152,8 @@ export default function PlaybookPage() {
       <Wipe k={editing?.id ?? (library ? 'library' : 'book')} skipFirst />
       {editing ? (
         <PlayEditor key={editing.id} play={editing} onClose={() => setEditing(null)}
+          family={familyOf(plays ?? [], editing)} onOpenPlay={(id) => { const p = byId.get(id); if (p) setEditing(p, true) }}
+          onVariation={can('play', editing.side) ? async (cur, formation) => { await savePlay(cur); return vary(cur, formation, true) } : undefined}
           readOnly={!can('play', editing.side)} readOnlyReason={readOnlyReason(editing.side)}
           onDelete={can('play', editing.side) ? () => { const p = plays?.find((x) => x.id === editing.id) ?? editing; void remove(p) } : undefined} />
       ) : library ? (
@@ -144,6 +172,7 @@ export default function PlaybookPage() {
                 </p>
               </div>
               <Button variant="line" onClick={() => openLibrary(filter.side === 'D' ? 'D' : sides.length === 1 && sides[0] === 'D' ? 'D' : 'O')} data-testid="open-library"><BookOpen className="size-5" />Library</Button>
+              {sides.length > 0 && <Button variant="line" onClick={() => setSheet('import')} data-testid="open-import"><Import className="size-5" />Import</Button>}
               <Button variant="line" onClick={() => setSheet('export')} disabled={!list.length}><Printer className="size-5" />Print</Button>
               {sides.length > 0 && <Slab onClick={() => setSheet('new')} data-testid="new-play"><Plus className="size-5" />New play</Slab>}
             </div>
@@ -196,7 +225,8 @@ export default function PlaybookPage() {
                       <motion.li key={p.id} layout transition={spring} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, x: -24 }}
                         className={layout === 'wall' ? 'bg-surface' : 'border-b border-line'}>
                         <PlayRow play={p} wall={layout === 'wall'} onOpen={() => setEditing(p)} editable={can('play', p.side)}
-                          onDuplicate={() => duplicate(p)} onFlip={() => duplicate(p, true)} onDelete={() => remove(p)} />
+                          base={p.parentId ? byId.get(p.parentId)?.name : undefined} variations={kids.get(p.id) ?? 0}
+                          onVary={() => void vary(p)} onDuplicate={() => duplicate(p)} onFlip={() => duplicate(p, true)} onDelete={() => remove(p)} />
                       </motion.li>
                     ))}
                   </AnimatePresence>
@@ -211,6 +241,8 @@ export default function PlaybookPage() {
           <AnimatePresence>
             {sheet === 'new' && <NewPlaySheet sides={sides} defaultSide={filter.side !== 'all' && sides.includes(filter.side) ? filter.side : sides[0]} onClose={() => setSheet(null)} onCreate={create} />}
             {sheet === 'export' && <ExportSheet plays={list} total={plays?.length ?? 0} onClose={() => setSheet(null)} onCallList={() => nav(`/print/calls${filter.tag !== 'all' ? `?tag=${encodeURIComponent(filter.tag)}` : ''}`)} />}
+            {sheet === 'import' && <ImportSheet plays={plays ?? []} sides={sides} team={program} onClose={() => setSheet(null)}
+              onDone={(added, open) => { setSheet(null); if (open) setEditing(open); else if (added.length) setToast({ text: `Imported ${added.length} play${added.length === 1 ? '' : 's'}`, action: { label: 'Undo', run: () => void db.plays.bulkDelete(added.map((p) => p.id)) } }) }} />}
             {sheet === 'recommended' && <RecommendedSheet team={program} plays={plays ?? []} sides={sides} onClose={() => setSheet(null)} onAdd={addRecommended} />}
           </AnimatePresence>
         </div>
@@ -225,8 +257,9 @@ export { PlayEditor }
 
 // ---------------------------------------------------------------- pieces
 
-const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicate, onFlip, onDelete }: {
-  play: Play; wall: boolean; editable: boolean; onOpen: () => void; onDuplicate: () => void; onFlip: () => void; onDelete: () => void
+const PlayRow = memo(function PlayRow({ play, wall, editable, base, variations, onOpen, onVary, onDuplicate, onFlip, onDelete }: {
+  play: Play; wall: boolean; editable: boolean; base?: string; variations: number
+  onOpen: () => void; onVary: () => void; onDuplicate: () => void; onFlip: () => void; onDelete: () => void
 }) {
   const [menu, setMenu] = useState(false)
   const meta = (
@@ -234,10 +267,12 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicat
       <span className="font-semibold text-ink">{SIDE_NAME[play.side]}</span>
       {play.formation && <span>{play.formation}</span>}
       {play.concept && <span>{play.concept}</span>}
+      {base && <span className="font-semibold text-primary-text" data-testid="variation-of">Spin-off of {base}</span>}
+      {variations > 0 && <span className="font-semibold text-primary-text" data-testid="variation-count">+{variations} spin-off{variations === 1 ? '' : 's'}</span>}
     </span>
   )
   return (
-    <div className="group relative">
+    <div className={`group relative ${base && !wall ? 'ml-6 border-l-4 border-primary-soft pl-3 md:ml-10' : ''}`} data-variation={base ? 'true' : undefined}>
       <motion.button type="button" onClick={onOpen} whileTap={{ scale: 0.99 }} transition={spring} data-testid="open-play"
         className={wall ? 'block w-full text-left' : 'flex w-full items-center gap-4 py-3 pr-14 text-left md:gap-6'}>
         {wall ? (
@@ -281,6 +316,7 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, onOpen, onDuplicat
             <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setMenu(false)} />
             <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring}
               className={`absolute right-1 z-20 w-52 slab-shadow border border-line border-t-4 border-t-primary bg-surface py-1 ${wall ? 'bottom-14' : 'top-[calc(50%+26px)]'}`} role="menu">
+              <MenuItem onClick={() => { setMenu(false); onVary() }} icon={<GitBranchPlus className="size-4" />}>Make a spin-off</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onDuplicate() }} icon={<Copy className="size-4" />}>Duplicate</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onFlip() }} icon={<FlipHorizontal2 className="size-4" />}>Flipped copy</MenuItem>
               <MenuItem onClick={() => { setMenu(false); onDelete() }} icon={<Trash2 className="size-4" />} danger>Delete</MenuItem>

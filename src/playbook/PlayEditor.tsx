@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
-  ChevronLeft, FlipHorizontal2, Keyboard, PanelRightClose, PanelRightOpen, Pause, ZoomIn, ZoomOut, Play as PlayIcon, Plus, Redo2, RotateCcw, Trash2, Undo2, X,
+  ChevronLeft, FlipHorizontal2, GitBranchPlus, Keyboard, PanelRightClose, PanelRightOpen, Pause, ZoomIn, ZoomOut, Play as PlayIcon, Plus, Redo2, RotateCcw, Trash2, Undo2, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { Button, Chip, Field, Group, HashRule, Jersey, Segmented, Slab, inputCls, spring } from '../ui/kit'
@@ -15,12 +15,17 @@ import { PlayDiagram, PLAYER_R } from './PlayDiagram'
 import { formationPlayers, formationsFor, savePlay } from './plays'
 import { ballAt, buildTimeline, positionsAt } from './timeline'
 import { TOOL_INFO, TOOLS_BY_SIDE, ToolIcon, type Tool } from './ToolIcon'
+import { applyPreset, autoKind, nextUnassigned, stepDepth } from './quick'
+import { QuickBar } from './QuickBar'
+import { formationChoices } from './reform'
+import { TracePanel, useBackdrop, BackdropImage } from './Backdrop'
 
 type Draft = { playerId: string; kind: ActionKind; mode: 'drag' | 'taps'; raw: Vec[]; points: Vec[]; hover?: Vec }
 type Drag =
   | { type: 'player'; pointerId: number; id: string; startP: Vec; startAt: Vec; moved: boolean }
   | { type: 'handle'; pointerId: number; id: string; action: number; point: number }
-  | { type: 'draw'; pointerId: number; startP: Vec; moved: boolean }
+  | { type: 'draw'; pointerId: number; startP: Vec; moved: boolean; pen?: boolean }
+  | { type: 'photo'; pointerId: number; startP: Vec; cx: number; cy: number }
 
 const TYPES: NonNullable<Play['type']>[] = ['run', 'pass', 'rpo', 'screen', 'coverage', 'pressure', 'kick']
 const KIND_LABEL: Record<ActionKind, string> = {
@@ -42,9 +47,14 @@ export interface PlayEditorProps {
   readOnly?: boolean
   /** Shown in the details panel when read-only, e.g. "Only the defensive staff can change defensive plays." */
   readOnlyReason?: string
+  /** This play's family (base play first, then its spin-offs), for the spin-off strip. */
+  family?: Play[]
+  onOpenPlay?: (id: string) => void
+  /** Make a spin-off of the play as it is now (optionally run from another formation) and open it. */
+  onVariation?: (current: Play, formation?: string) => Promise<Play | null>
 }
 
-export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = false, readOnlyReason }: PlayEditorProps) {
+export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = false, readOnlyReason, family, onOpenPlay, onVariation }: PlayEditorProps) {
   // The editor owns the play while open; later prop updates (our own autosaves echoing back from Dexie) are ignored.
   const [initial] = useState(initialProp)
   const [hist, setHist] = useState(() => H.initHistory(initial))
@@ -61,6 +71,8 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
   const [showKeys, setShowKeys] = useState(false)
   const [saved, setSaved] = useState<'saved' | 'saving'>('saved')
   const [toast, setToast] = useState<{ text: string; undo?: boolean } | null>(null)
+  // the one-tap strip shows for the selected player; closing it hides it until another player is picked
+  const [quickHidden, setQuickHidden] = useState<string | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const mainRef = useRef<HTMLElement>(null)
   const [zoom, setZoom] = useState<Box | null>(null)
@@ -69,6 +81,9 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
   const lastPen = useRef(0)
   const lastHandleTap = useRef<{ key: string; t: number } | null>(null)
   const reduce = useReducedMotion()
+  const backdrop = useBackdrop(initial.id)
+  // lining up a photo needs the whole field: the docked-over panel gets out of the way on smaller screens
+  useEffect(() => { if (backdrop.adjusting && window.innerWidth < 1280) setPanelOpen(false) }, [backdrop.adjusting])
 
   // ------------------------------------------------------------ history helpers
   const commit = useCallback((fn: (p: Play) => Play) => setHist((h) => H.commit(h, fn(h.present))), [])
@@ -236,7 +251,12 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     if (e.button !== 0 && e.pointerType === 'mouse') return
     const p = toField(e)
     const r = hitR(e)
-    e.currentTarget.setPointerCapture?.(e.pointerId)
+    try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* pointer already gone (or synthetic): drawing still works without capture */ }
+
+    if (backdrop.adjusting && backdrop.row) {
+      drag.current = { type: 'photo', pointerId: e.pointerId, startP: p, cx: backdrop.row.cx, cy: backdrop.row.cy }
+      return
+    }
 
     if (draft?.mode === 'taps') {
       const last = draft.points[draft.points.length - 1]
@@ -268,10 +288,19 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
         return
       }
       const pl = hitPlayer(p, r)
+      // Apple Pencil draws straight from a player (no tool to pick); a finger still moves him.
+      if (pl && e.pointerType === 'pen') {
+        setSel({ id: pl.id, action: null })
+        setTab('player')
+        setDraft({ playerId: pl.id, kind: autoKind(pl), mode: 'drag', raw: [pl.at], points: [] })
+        drag.current = { type: 'draw', pointerId: e.pointerId, startP: p, moved: false, pen: true }
+        return
+      }
       if (pl) {
         setHist((x) => H.begin(x))
         drag.current = { type: 'player', pointerId: e.pointerId, id: pl.id, startP: p, startAt: pl.at, moved: false }
         setSel({ id: pl.id, action: null })
+        setQuickHidden(null) // tapping a player always brings the quick strip back
         setTab('player') // the panel follows the tap, so a coach sees the player he just picked
         return
       }
@@ -307,6 +336,10 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     }
     if (d.pointerId !== e.pointerId) return
     const p = toField(e)
+    if (d.type === 'photo') {
+      backdrop.update({ cx: Math.round((d.cx + p.x - d.startP.x) * 10) / 10, cy: Math.round((d.cy + p.y - d.startP.y) * 10) / 10 })
+      return
+    }
     if (d.type === 'player') {
       if (!d.moved && dist(p, d.startP) < 0.35) return
       d.moved = true
@@ -320,7 +353,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
       const q = snapPoint(p)
       replaceP((pp) => updatePlayer(pp, d.id, (pl) => ({
         ...pl,
-        actions: pl.actions.map((a, i) => (i === d.action ? { ...a, path: a.path.map((v, j) => (j === d.point ? q : v)) } : a)),
+        actions: pl.actions.map((a, i) => (i === d.action ? { ...withoutPreset(a), path: a.path.map((v, j) => (j === d.point ? q : v)) } : a)),
       })))
     } else if (d.type === 'draw' && draft) {
       if (!d.moved && dist(p, d.startP) < 0.6) return
@@ -335,11 +368,12 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     const d = drag.current
     if (!d || d.pointerId !== e.pointerId) return
     drag.current = null
+    if (d.type === 'photo') return
     if (d.type === 'player' || d.type === 'handle') {
       setHist((x) => H.end(x))
       setGuides([])
     } else if (d.type === 'draw' && draft) {
-      if (!d.moved) setDraft({ ...draft, mode: 'taps', points: [] })
+      if (!d.moved) setDraft(d.pen ? null : { ...draft, mode: 'taps', points: [] }) // a Pencil tap just selects
       else finishDraft({ ...draft, raw: [...draft.raw, toField(e)] })
     }
   }
@@ -422,6 +456,9 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
     ? selected.actions.flatMap((a, ai) => (a.kind === 'man' ? [] : a.path.map((q, pi) => ({ q, ai, pi }))))
     : []
 
+  const showQuick = !readOnly && !anim && !draft && tool === 'select' && !!selected && quickHidden !== selected.id && selected.team === (play.side === 'D' ? 'D' : 'O')
+  const nextId = selected ? nextUnassigned(play, selected.id, selected.team) : null
+
   const ghostOptions = play.side === 'D' ? Object.keys(OFFENSE_FORMATIONS) : play.side === 'O' ? Object.keys(DEFENSE_FRONTS) : []
 
   return (
@@ -451,6 +488,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
         <IconBtn label="Undo (⌘Z)" text="Undo" onClick={undo} disabled={!H.canUndo(hist)}><Undo2 className="size-5" /></IconBtn>
         <IconBtn label="Redo (⇧⌘Z)" text="Redo" onClick={redo} disabled={!H.canRedo(hist)}><Redo2 className="size-5" /></IconBtn>
         <IconBtn label="Flip play (F)" text="Flip" onClick={flip}><FlipHorizontal2 className="size-5" /></IconBtn>
+        {onVariation && <IconBtn label="Make a spin-off of this play" text="Spin-off" onClick={() => void onVariation(latest.current)}><GitBranchPlus className="size-5" /></IconBtn>}
         </>}
         <IconBtn label={zoom ? 'Show whole field (0)' : 'Zoom to play (0)'} text={zoom ? 'Zoom out' : 'Zoom in'} onClick={toggleZoom}>{zoom ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}</IconBtn>
         <span className="hidden lg:contents"><IconBtn label="Keyboard shortcuts (?)" onClick={() => setShowKeys((s) => !s)}><Keyboard className="size-5" /></IconBtn></span>
@@ -486,6 +524,7 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
           <PlayDiagram
             play={play} svgRef={svgRef} yardLabels view={zoom ?? 'full'} selectedId={anim ? null : sel?.id ?? null} selectedAction={sel?.action ?? null}
             positions={positions} dimActions={!!anim} ball={ball} ghost={ghostPlayers}
+            underlay={backdrop.row && backdrop.url ? <BackdropImage row={backdrop.row} url={backdrop.url} adjusting={backdrop.adjusting} /> : undefined}
             className={`absolute inset-0 size-full touch-none select-none ${tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}`}
             onPointerDown={readOnly ? undefined : onPointerDown} onPointerMove={readOnly ? undefined : onPointerMove}
             onPointerUp={readOnly ? undefined : onPointerUp} onPointerCancel={readOnly ? undefined : onPointerCancel}
@@ -519,7 +558,17 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
           {/* floating: tool hint / tap-tap pill */}
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
             <AnimatePresence mode="popLayout">
-              {draft?.mode === 'taps' ? (
+              {backdrop.adjusting && backdrop.row ? (
+                <motion.div key="photo" initial={{ y: -12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}
+                  className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center gap-x-3 gap-y-1 border border-line border-l-4 border-l-primary bg-surface p-1.5 pl-4 shadow-lg" data-testid="photo-pill">
+                  <span className="text-sm font-semibold">Drag the photo to line it up</span>
+                  <label className="flex min-w-40 flex-1 items-center gap-2 text-sm font-semibold">Size
+                    <input type="range" className="h-11 min-w-0 flex-1 accent-[var(--primary)]" min={10} max={110} step={0.5} value={backdrop.row.width} aria-label="Photo size"
+                      onChange={(e) => backdrop.update({ width: Number(e.target.value) })} />
+                  </label>
+                  <Slab className="min-h-10 px-5 text-lg" onClick={() => backdrop.setAdjusting(false)} data-testid="photo-done">Done</Slab>
+                </motion.div>
+              ) : draft?.mode === 'taps' ? (
                 <motion.div key="taps" initial={{ y: -12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}
                   className="pointer-events-auto flex items-center gap-1 border border-line border-l-4 border-l-primary bg-surface p-1.5 pl-4 shadow-lg" data-testid="taps-pill">
                   <span className="mr-2 text-sm font-semibold">{draft.points.length ? `${draft.points.length} point${draft.points.length > 1 ? 's' : ''}. Tap the last point to finish` : `Tap the field to add ${KIND_LABEL[draft.kind].toLowerCase()} points`}</span>
@@ -559,9 +608,24 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
           </AnimatePresence>
 
           <AnimatePresence>
+            {showQuick && selected && (
+              <QuickBar key="quick" player={selected}
+                onPick={(pr) => {
+                  const next = applyPreset(latest.current, selected.id, pr)
+                  if (next === latest.current) { setToast({ text: pr.id === 'man' ? 'Show an offense first: man needs a receiver to cover' : `${pr.label} doesn't fit ${selected.pos}` }); return }
+                  commit(() => next)
+                }}
+                onDepth={(step) => commit((p) => stepDepth(p, selected.id, step))}
+                onNext={nextId ? () => { setSel({ id: nextId, action: null }); setQuickHidden(null) } : null}
+                onDraw={() => setDraft({ playerId: selected.id, kind: autoKind(selected), mode: 'taps', raw: [selected.at], points: [] })}
+                onClose={() => setQuickHidden(selected.id)} />
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
             {toast && (
               <motion.div role="status" initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 16, opacity: 0 }} transition={spring}
-                className={`slab-shadow absolute inset-x-0 z-30 mx-auto flex w-fit max-w-[90%] items-center gap-2 border-l-4 border-primary bg-ink py-1 pl-4 pr-1 text-sm font-semibold text-bg ${toast.undo ? 'pointer-events-auto' : 'pointer-events-none'} ${anim ? 'bottom-24' : 'bottom-4'}`}>
+                className={`slab-shadow absolute inset-x-0 z-30 mx-auto flex w-fit max-w-[90%] items-center gap-2 border-l-4 border-primary bg-ink py-1 pl-4 pr-1 text-sm font-semibold text-bg ${toast.undo ? 'pointer-events-auto' : 'pointer-events-none'} ${anim ? 'bottom-24' : showQuick ? 'bottom-40' : 'bottom-4'}`}>
                 <span className="py-2">{toast.text}</span>
                 {toast.undo
                   ? <button type="button" className="min-h-11 px-3 font-bold underline underline-offset-4" onClick={() => { undo(); setToast(null) }}>Undo</button>
@@ -588,7 +652,8 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
               </div>
               <div className="flex-1 overflow-y-auto p-4">
                 {tab === 'play'
-                  ? <PlayPanel play={play} commit={commit} replace={replaceP} setHist={setHist} ghost={ghost} setGhost={setGhost} ghostOptions={ghostOptions}
+                  ? <PlayPanel family={family} onOpenPlay={onOpenPlay} onVariation={onVariation ? (f) => void onVariation(latest.current, f) : undefined} backdrop={backdrop}
+                    play={play} commit={commit} replace={replaceP} setHist={setHist} ghost={ghost} setGhost={setGhost} ghostOptions={ghostOptions}
                     onAddPlayer={(team) => { const r = addPlayer(latest.current, team); commit(() => r.play); setSel({ id: r.id, action: null }); setTab('player') }}
                     onDelete={onDelete ? () => onDelete(play.id) : undefined} />
                   : selected
@@ -607,6 +672,13 @@ export function PlayEditor({ play: initialProp, onClose, onDelete, readOnly = fa
 }
 
 // ---------------------------------------------------------------- pieces
+
+/** A hand-reshaped path is no longer the preset it came from (so depth steps don't undo the edit). */
+function withoutPreset(a: Action): Action {
+  if (!a.preset) return a
+  const { preset: _p, ...rest } = a
+  return rest
+}
 
 /** `text`: a short visible caption under the icon (the toolbar can't rely on hover tooltips on an iPad). */
 function IconBtn({ label, text, children, className = '', ...rest }: { label: string; text?: string; children: ReactNode; className?: string; onClick?: () => void; disabled?: boolean }) {
@@ -667,7 +739,8 @@ function ReadOnlyPanel({ play, reason }: { play: Play; reason?: string }) {
   )
 }
 
-function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptions, onAddPlayer, onDelete }: {
+function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptions, onAddPlayer, onDelete, family, onOpenPlay, onVariation, backdrop }: {
+  family?: Play[]; onOpenPlay?: (id: string) => void; onVariation?: (formation?: string) => void; backdrop: ReturnType<typeof useBackdrop>
   play: Play; commit: (fn: (p: Play) => Play) => void; replace: (fn: (p: Play) => Play) => void
   setHist: (fn: (h: H.History<Play>) => H.History<Play>) => void
   ghost: string; setGhost: (g: string) => void; ghostOptions: string[]; onAddPlayer: (team: 'O' | 'D') => void; onDelete?: () => void
@@ -733,6 +806,33 @@ function PlayPanel({ play, commit, replace, setHist, ghost, setGhost, ghostOptio
           </select>
         </Field>
       )}
+      {(onVariation || (family && family.length > 1)) && (
+        <Section title="Spin-offs">
+          {family && family.length > 1 && (
+            <ul className="-mx-1 mb-3 flex gap-2 overflow-x-auto px-1 pb-1" data-testid="family">
+              {family.map((f) => (
+                <li key={f.id} className="w-32 shrink-0">
+                  <button type="button" disabled={f.id === play.id} onClick={() => onOpenPlay?.(f.id)} aria-current={f.id === play.id ? 'true' : undefined}
+                    className={`block w-full border-2 text-left ${f.id === play.id ? 'border-primary' : 'border-line hover:border-ink'}`}>
+                    <div className="aspect-[16/10] bg-surface-2"><PlayDiagram play={f.id === play.id ? play : f} view="fit" aspect={1.6} weight={1.5} labels={false} className="size-full" aria-hidden="true" /></div>
+                    <div className="truncate px-1.5 py-1 text-xs font-semibold">{f.id === play.id ? play.name : f.name}</div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {onVariation && <>
+            <Button variant="soft" className="w-full" onClick={() => onVariation()} data-testid="make-variation"><GitBranchPlus className="size-4" />Spin-off: copy and change it</Button>
+            <Field label="Run it from another formation" hint={play.libraryId ? 'Rebuilt by the library’s rules for that formation.' : 'Each player keeps his job from his new spot. Saved as a spin-off, this play stays as it is.'}>
+              <select className={selectCls} value="" aria-label="Run it from another formation" onChange={(e) => { if (e.target.value) onVariation(e.target.value) }}>
+                <option value="">Pick a formation…</option>
+                {formationChoices(play.side).filter((f) => f !== play.formation).map((f) => <option key={f} value={f}>{f}</option>)}
+              </select>
+            </Field>
+          </>}
+        </Section>
+      )}
+      <TracePanel backdrop={backdrop} />
       <Section title="Players">
         <div className="flex gap-2">
           <Button variant="soft" className="flex-1 px-3 text-sm" onClick={() => onAddPlayer('O')}><Plus className="size-4" />Offense</Button>
