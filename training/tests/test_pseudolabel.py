@@ -247,3 +247,48 @@ def test_finish_frame_counts(field_frame):
     img, boxes, counts = P.finish_frame(field_frame, kept, unsure)
     assert counts["kept"] == 1 and counts["off_field"] == 1 and counts["grey"] == 1
     assert (img[270, 410] == P.GREY).all()
+
+
+# ---------------------------------------------------------------- field: close-ups and frames full of players
+def closeup_frame():
+    """640x360 grass with one big player (wider than field_region's smoothing window) standing on it."""
+    img = np.zeros((360, 640, 3), np.uint8)
+    img[:] = (60, 120, 50)
+    img[60:250, 240:400] = (230, 230, 230)  # jersey
+    img[250:330, 240:400] = (200, 30, 30)  # pants
+    return img
+
+
+def test_big_player_on_grass_is_on_the_field():
+    img = closeup_frame()
+    region = P.field_region(img)
+    big = (240, 60, 400, 330)
+    assert P.bottom_on_field(region, big) < P.FIELD_MIN_BOTTOM  # the old test alone dropped them (kernel v8: off_field 1741)
+    assert P.around_feet_on_field(region, big) >= P.FIELD_MIN_AROUND
+    assert P.field_keep(np.array([big], float), region).tolist() == [True]
+
+
+def test_big_person_in_the_stands_stays_off_the_field(field_frame):
+    img = field_frame.copy()
+    img[0:90, 200:320] = (230, 230, 230)  # a big fan filling the grey stands
+    region = P.field_region(img)
+    fan = (200, 0, 320, 90)
+    assert P.around_feet_on_field(region, fan) < P.FIELD_MIN_AROUND
+    assert P.field_keep(np.array([fan], float), region).tolist() == [False]
+
+
+def test_around_feet_edges():
+    region = np.ones((100, 100), bool)
+    assert P.around_feet_on_field(region, (0, 0, 100, 100)) == 0.0  # nothing outside the box
+    assert P.around_feet_on_field(region, (200, 200, 220, 240)) == 0.0  # outside the frame
+
+
+def test_field_fraction_ignores_the_players_hiding_the_grass():
+    img = np.zeros((100, 100, 3), np.uint8)
+    img[:] = (60, 120, 50)
+    img[:, 10:90] = (230, 230, 230)  # players fill 80% of the frame
+    region = P.field_region(img)
+    assert region.mean() < P.FIELD_MIN_FRAME
+    assert P.field_fraction(region, [(10, 0, 90, 100)]) >= P.FIELD_MIN_FRAME
+    assert P.field_fraction(region) == pytest.approx(region.mean())
+    assert P.field_fraction(region, [(0, 0, 100, 100)]) == 0.0

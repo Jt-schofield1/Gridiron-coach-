@@ -9,8 +9,12 @@ a 3x2 grid of tiles with ~25% overlap; boxes are merged by weighted box fusion (
 MIT) and each fused score is rescaled by how many passes could have seen that spot.
 
 Filters, in order:
-  1. Field: frames with under 25% field are skipped (crowd, sideline, interviews); boxes with
-     under 30% of their bottom half on the green field region are dropped (stands, benches).
+  1. Field: frames where under 25% of the area outside the teacher's person boxes is field are
+     skipped (crowd, sideline, interviews); a box is on the field when 30% of its bottom half lies on
+     the green field region, or (players wider than the smoothing window: close-ups) half of the
+     band around its feet, outside the box, does. Other boxes are dropped (stands, benches).
+     Video windows whose training frames all show under 12.5% field are skipped before the teacher
+     runs, so off-topic footage does not use up the teacher's frame budget.
   2. Tracks (video only, 10 fps): ByteTrack (supervision 0.30, MIT) links boxes over each shot. Score >= 0.5: kept. 0.2-0.5: kept only when its track lasts
      >= 8 frames at 10 fps, otherwise "uncertain". Tracks may start at 0.3 (TRACK_BIRTH), so a
      distant player who never reaches 0.5 can still be confirmed by persistence; 0.2-0.3 boxes
@@ -41,6 +45,8 @@ MIN_TRACK_FRAMES_AT_10FPS = 8
 MAX_GAP = 3
 FIELD_MIN_BOTTOM = 0.30
 FIELD_MIN_FRAME = 0.25
+FIELD_MIN_AROUND = 0.5
+FIELD_PRECHECK = FIELD_MIN_FRAME / 2  # a tracking window is skipped when none of its training frames has this much field
 GREY = 114  # the letterbox grey most detectors pad with
 TRACK_BIRTH = 0.3  # ByteTrack "high" threshold: new tracks start at this score
 
@@ -104,8 +110,46 @@ def bottom_on_field(region: np.ndarray, box: Sequence[float]) -> float:
     return float(region[ya:yb, xa:xb].mean())
 
 
+def around_feet_on_field(region: np.ndarray, box: Sequence[float]) -> float:
+    """
+    Share of field in the band around an xyxy box's feet, outside the box: its lower quarter widened by
+    half the box width each side, down to 10% of its height below it. A player wider than field_region's
+    smoothing window (close-ups, photos) covers the grass under them, so the inside of their own box is
+    never field; the grass beside and below them still is. Stands and benches stay off the field.
+    """
+    H, W = region.shape
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    xa, xb = int(max(0, np.floor(x0 - w / 2))), int(min(W, np.ceil(x1 + w / 2)))
+    ya, yb = int(max(0, np.floor(y1 - h / 4))), int(min(H, np.ceil(y1 + h / 10)))
+    if xb <= xa or yb <= ya:
+        return 0.0
+    inside = np.zeros((yb - ya, xb - xa), bool)
+    bx0, bx1 = int(max(xa, np.floor(x0))) - xa, int(min(xb, np.ceil(x1))) - xa
+    by1 = int(min(yb, np.ceil(y1))) - ya
+    if bx1 > bx0 and by1 > 0:
+        inside[:by1, bx0:bx1] = True
+    ring = region[ya:yb, xa:xb][~inside]
+    return float(ring.mean()) if ring.size else 0.0
+
+
+def on_field(region: np.ndarray, box: Sequence[float], min_frac: float = FIELD_MIN_BOTTOM) -> bool:
+    return bottom_on_field(region, box) >= min_frac or around_feet_on_field(region, box) >= FIELD_MIN_AROUND
+
+
 def field_keep(boxes: np.ndarray, region: np.ndarray, min_frac: float = FIELD_MIN_BOTTOM) -> np.ndarray:
-    return np.array([bottom_on_field(region, b) >= min_frac for b in boxes], dtype=bool) if len(boxes) else np.zeros(0, bool)
+    return np.array([on_field(region, b, min_frac) for b in boxes], dtype=bool) if len(boxes) else np.zeros(0, bool)
+
+
+def field_fraction(region: np.ndarray, boxes: Sequence[Sequence[float]] = ()) -> float:
+    """Share of the frame outside the given person boxes that is field: players in a close-up hide the grass
+    they stand on, so the whole-frame share would call a frame filled with players 'not a field'."""
+    H, W = region.shape
+    free = np.ones((H, W), bool)
+    for b in boxes:
+        x0, y0, x1, y1 = (int(round(v)) for v in b)
+        free[max(0, y0):min(H, y1), max(0, x0):min(W, x1)] = False
+    return float(region[free].mean()) if free.any() else 0.0
 
 
 # ---------------------------------------------------------------- teacher passes + WBF
@@ -362,13 +406,13 @@ def grey_fill(img: np.ndarray, uncertain: Sequence[np.ndarray], kept: Sequence[n
     return out
 
 
-def finish_frame(img: np.ndarray, kept: list[Det], unsure: list[Det]) -> tuple[np.ndarray, list[np.ndarray], dict[str, int]]:
+def finish_frame(img: np.ndarray, kept: list[Det], unsure: list[Det], region: np.ndarray | None = None) -> tuple[np.ndarray, list[np.ndarray], dict[str, int]]:
     """Field + size filters on one frame's (kept, uncertain) boxes, then grey fill. Returns (image, boxes, counts)."""
-    region = field_region(img)
+    region = field_region(img) if region is None else region
     kb = np.array([d.box for d in kept]).reshape(-1, 4)
     on = field_keep(kb, region)
     kb = kb[on]
-    ub = [d.box for d in unsure if bottom_on_field(region, d.box) >= FIELD_MIN_BOTTOM]
+    ub = [d.box for d in unsure if on_field(region, d.box)]
     odd = size_outliers(kb, img.shape[0])
     ub += list(kb[odd])
     kb = kb[~odd]
@@ -461,13 +505,15 @@ def run(fj: dict[str, Any], root: Path, out_dir: Path, teacher: Callable[[np.nda
     games = [c["game"] for c in fj["clips"]] + [s["game"] for s in fj["stills"]]
     split = C.split_groups(games, valid_frac)
     out = {s: C.Coco() for s in ("train", "valid")}
-    stats: dict[str, Any] = {"frames_run": 0, "images": 0, "boxes": 0, "kept": 0, "grey": 0, "off_field": 0, "size": 0, "skipped_not_field": 0}
+    stats: dict[str, Any] = {"frames_run": 0, "images": 0, "boxes": 0, "kept": 0, "grey": 0, "off_field": 0, "size": 0, "skipped_not_field": 0,
+                             "windows_not_field": 0, "frames_not_field": 0}
 
     def emit(img: np.ndarray, kept: list[Det], unsure: list[Det], name: str, game: str, source: str) -> None:
-        if field_region(img).mean() < FIELD_MIN_FRAME:
+        region = field_region(img)
+        if field_fraction(region, [d.box for d in (*kept, *unsure)]) < FIELD_MIN_FRAME:
             stats["skipped_not_field"] += 1
             return
-        im2, boxes, counts = finish_frame(img, kept, unsure)
+        im2, boxes, counts = finish_frame(img, kept, unsure, region)
         for k, v in counts.items():
             stats[k] += v
         s = split[game]
@@ -480,9 +526,22 @@ def run(fj: dict[str, Any], root: Path, out_dir: Path, teacher: Callable[[np.nda
 
     for c in fj["clips"]:
         train = set(c["train"])
-        for (s0, s1) in windows(c["segments"], train, max_frames - stats["frames_run"]):
+        for (s0, s1) in windows(c["segments"], train, 1 << 62):
+            left = max_frames - stats["frames_run"]
+            if left <= 0:
+                break
+            s1 = min(s1, s0 + left)
             idx = list(range(s0, s1))
-            imgs = {i: load_rgb(root / c["frames"][i]) for i in idx}
+            if not any(i in train for i in idx):
+                continue
+            imgs = {i: load_rgb(root / c["frames"][i]) for i in idx if i in train}
+            # No model needed to see that a window is not football on a field (ceremonies, interviews, black-and-
+            # white newsreels): skip it before the teacher runs, so it costs none of the frame budget.
+            if max(field_region(im).mean() for im in imgs.values()) < FIELD_PRECHECK:
+                stats["windows_not_field"] += 1
+                stats["frames_not_field"] += len(idx)
+                continue
+            imgs.update({i: load_rgb(root / c["frames"][i]) for i in idx if i not in imgs})
             dets = [teacher(imgs[i]) for i in idx]
             stats["frames_run"] += len(idx)
             kept, unsure = confirm(track_shot(dets, c["fps"], tracker_factory), c["fps"])

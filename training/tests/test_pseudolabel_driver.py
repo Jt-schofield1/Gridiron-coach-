@@ -39,3 +39,26 @@ def test_run_writes_coco_split_by_game(tmp_path, field_frame):
             n = sum(a["image_id"] == im["id"] for a in d["annotations"])
             # video: the 0.3 box has a 12-frame track -> confirmed (2 boxes); photo: 0.3 is uncertain (1 box)
             assert n == (1 if im["file_name"].startswith("still") else 2)
+
+
+def test_off_field_windows_are_skipped_before_the_teacher_and_cost_no_budget(tmp_path, field_frame):
+    """A ceremony / newsreel clip first, then a game clip: the teacher only sees the game, and the whole budget goes to it."""
+    grey = np.full_like(field_frame, 100)  # no grass at all
+    clips = []
+    for c, img in (("a", grey), ("b", field_frame)):
+        d = tmp_path / "frames" / c
+        d.mkdir(parents=True)
+        for i in range(10):
+            Image.fromarray(img).save(d / f"{i:06d}.jpg")
+        clips.append({"id": f"clip_{c}", "game": f"game {c}", "title": c, "fps": 10, "frames": [f"frames/{c}/{i:06d}.jpg" for i in range(10)],
+                      "segments": [[0, 10]], "train": [0, 5]})
+    seen = []
+
+    def teacher(img):
+        seen.append(int(img[0, 0, 0]))
+        return np.array([[300, 200, 320, 280]], float), np.array([0.9])
+
+    stats = P.run({"clips": clips, "stills": []}, tmp_path, tmp_path / "out", teacher, max_frames=10, tracker_factory=_FakeTracker)
+    assert stats["windows_not_field"] == 1 and stats["frames_not_field"] == 10
+    assert stats["frames_run"] == 10 and 100 not in seen
+    assert stats["images"] == 2
