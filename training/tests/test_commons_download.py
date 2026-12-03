@@ -97,3 +97,13 @@ def test_video_urls_prefer_transcodes():
                        "Princeton_and_Yale_football_game_%281903%29.webm.720p.vp9.webm")
     assert urls[1].endswith(".480p.vp9.webm") and urls[-1] == u
     assert CM.video_urls("https://example.org/x.webm") == ["https://example.org/x.webm"]
+
+
+def test_about_football_reads_title_description_and_categories():
+    from training.sources.commons import about_football
+
+    assert about_football("Army vs Navy 2019 kickoff.jpg", {})
+    assert about_football("DSC_0001.jpg", {"Categories": {"value": "Navy Midshipmen football|2019 in sports"}})
+    assert about_football("clip.webm", {"ImageDescription": {"value": "<p>Cadets play <b>football</b> at West Point</p>"}})
+    assert not about_football("Anchors Aweigh by 215th Army Band.webm", {"Categories": {"value": "Army bands"}})
+    assert not about_football("U.S. Navy P-8A Poseidon flies over islands.webm", {"ImageDescription": {"value": "Navy aircraft"}})

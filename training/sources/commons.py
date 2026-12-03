@@ -56,8 +56,16 @@ QUERIES = [
     "football scrimmage Army",
     "football filetype:video",
     "American football filetype:video",
-    "Army Navy filetype:video",
+    "Army Navy football filetype:video",
 ]
+# A file must say it is about football (title, description or categories). Search hits on "Army" / "Navy"
+# alone brought in band concerts, hospital and aircraft footage (kernel v8: most of its 40 videos).
+FOOTBALL = re.compile(r"football|gridiron|touchdown|quarterback|kickoff|kick-off|scrimmage|line of scrimmage|fumble|end zone", re.I)
+
+
+def about_football(title: str, ext: dict[str, Any]) -> bool:
+    v = lambda k: str((ext.get(k) or {}).get("value", "") if isinstance(ext.get(k), dict) else ext.get(k) or "")  # noqa: E731
+    return bool(FOOTBALL.search(" ".join((title, v("ImageDescription"), v("ObjectName"), v("Categories")))))
 
 
 def heldout_titles() -> set[str]:
@@ -76,6 +84,9 @@ def _get(params: dict[str, str]) -> dict[str, Any]:
                 return json.loads(r.read())
         except (urllib.error.URLError, json.JSONDecodeError, TimeoutError) as e:
             print(f"retry {attempt + 1}: {e}", file=sys.stderr)
+            ra = e.headers.get("Retry-After") if isinstance(e, urllib.error.HTTPError) and e.headers else None
+            if ra and ra.isdigit():
+                time.sleep(min(float(ra), 120.0))  # the API's own rate-limit hint, on top of the backoff
     raise RuntimeError(f"Commons API failed: {url[:120]}")
 
 
@@ -211,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
             if kind is None:
                 continue  # audio, pdf, svg...
             d = licences.vet_commons(title, info.get("extmetadata") or {}, held)
+            if d.accepted and not about_football(title, info.get("extmetadata") or {}):
+                d.accepted, d.used_for, d.reasons = False, "none", ["off-topic: title, description and categories never mention football"]
             d.extra.update({"kind": kind, "mime": mime, "width": info.get("width"), "height": info.get("height"), "query": q})
             decisions.append(d)
             if not d.accepted:

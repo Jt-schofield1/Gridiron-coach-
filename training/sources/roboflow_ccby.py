@@ -85,8 +85,9 @@ def _get(url: str, key: str, retries: int = 4) -> Any:
                 raise
             if attempt == retries - 1:
                 raise
-            if e.code == 429:  # Universe rate limit: back off properly
-                time.sleep(30 * (attempt + 1))
+            if e.code == 429:  # Universe rate limit: back off properly, longer if the server asks for it
+                ra = e.headers.get("Retry-After") if e.headers else None
+                time.sleep(max(30.0 * (attempt + 1), min(float(ra), 300.0) if ra and ra.isdigit() else 0.0))
         except (urllib.error.URLError, TimeoutError):
             if attempt == retries - 1:
                 raise
@@ -167,6 +168,35 @@ def thumbs(split_dir: Path, n: int) -> list[str]:
     return out
 
 
+def _fetch_set(project: str, d: licences.Decision, meta: dict[str, Any], key: str, raw: Path) -> Path | None:
+    """Download a set's latest version; on failure mark the decision unused and return None."""
+    version = max(meta["versions"]) if meta["versions"] else None
+    if version is None:
+        for v in range(6, 0, -1):
+            try:
+                _get(f"{API}/{project}/{v}", key, retries=1)
+                version = v
+                break
+            except Exception:  # noqa: BLE001
+                continue
+    if version is None:
+        d.accepted, d.used_for = False, "none"
+        d.reasons.append("no downloadable version")
+        return None
+    d.extra["version"] = version
+    try:
+        return download_coco(project, version, key, raw / project.replace("/", "__"))
+    except Exception as e:  # noqa: BLE001
+        d.accepted, d.used_for = False, "none"
+        d.reasons.append(f"download failed: {e}")
+        return None
+
+
+def _print_thumbs(project: str, dest: Path, n: int) -> None:
+    for t in thumbs(next((dest / s for s in C.SPLITS if (dest / s).is_dir()), dest), n) if n else []:
+        print(f"THUMB {project} {t}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
@@ -196,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     decisions: list[licences.Decision] = []
     pool: list[tuple[str, str, Path, dict[str, Any], str]] = []  # (project, split, dir, coco, file_name)
     accepted_sets = 0
+    review: list[tuple[str, licences.Decision, dict[str, Any]]] = []
     for project in candidates:
         try:
             meta = project_meta(project, key)
@@ -217,30 +248,15 @@ def main(argv: list[str] | None = None) -> int:
                 d.accepted, d.used_for = False, "none"
                 d.reasons.append(f"not used: --max-sets {a.max_sets} reached (smoke run)")
             continue
-        version = max(meta["versions"]) if meta["versions"] else None
-        if version is None:
-            for v in range(6, 0, -1):
-                try:
-                    _get(f"{API}/{project}/{v}", key, retries=1)
-                    version = v
-                    break
-                except Exception:  # noqa: BLE001
-                    continue
-        if version is None:
-            d.accepted, d.used_for = False, "none"
-            d.reasons.append("no downloadable version")
-            continue
-        d.extra["version"] = version
-        try:
-            dest = download_coco(project, version, key, raw / project.replace("/", "__"))
-        except Exception as e:  # noqa: BLE001
-            d.accepted, d.used_for = False, "none"
-            d.reasons.append(f"download failed: {e}")
-            continue
-        for t in thumbs(next((dest / s for s in C.SPLITS if (dest / s).is_dir()), dest), a.thumbs) if a.thumbs else []:
-            print(f"THUMB {project} {t}", flush=True)
         if not want:
+            # review samples only: fetched after every set we train on, so the export API's rate limit
+            # (kernel v8: HTTP 429 on six review-only sets) never costs training data
+            review.append((project, d, meta))
             continue
+        dest = _fetch_set(project, d, meta, key, raw)
+        if dest is None:
+            continue
+        _print_thumbs(project, dest, a.thumbs)
         time.sleep(2)  # be gentle with the export API
         accepted_sets += 1
         for split in C.SPLITS:
@@ -251,6 +267,11 @@ def main(argv: list[str] | None = None) -> int:
             ims = data["images"][: a.max_images] if a.max_images else data["images"]
             for im in ims:
                 pool.append((project, split, dest / split, data, im["file_name"]))
+    for project, d, meta in review:
+        dest = _fetch_set(project, d, meta, key, raw)
+        if dest is not None:
+            _print_thumbs(project, dest, a.thumbs)
+            time.sleep(2)
 
     # Dedup across sets (first wins, so earlier candidates take precedence) and the held-out check.
     hashes: dict[str, int] = {}
