@@ -139,7 +139,9 @@ export function bakeAnimTracks(sim: SimResult): AnimTracks {
       // the snapper stays down in his stance until the ball is out of his hand
       // (and a QB under center rides the center with his hands until it arrives)
       const snapping = snapEx && (snapEx.a === i || (snapEx.b === i && !snapEx.gun)) && t >= snapEx.t0 && t < snapEx.t1 + 0.03
-      if (down) set(isTackler && t < tackle!.t + 0.35 ? CH.wrap : CH.laid, 1)
+      // the tackle is a wrap-up on the feet: the tackler drives through with his arms around the ball carrier,
+      // the carrier braces with the ball tucked; nobody falls (a teaching view, not a physics show)
+      if (down) { if (isTackler) set(CH.wrap, 1); else { set(CH.ready, 1); tCrouch = 0.12; tPitch = 16 } }
       else if (flags & FLAG.stance || snapping) set(CH.stance, 1)
       else if (flags & FLAG.engaged) {
         // blocking / shedding: short choppy steps under a low, forward-leaning trunk, hands inside

@@ -1,12 +1,11 @@
 /**
  * 3D play simulation route. Takes a Play (and optionally the opposing Play), bakes a deterministic
  * simulation (./sim.ts) and plays it back on a procedural stadium with instanced athletes,
- * Rapier tackles, camera presets (incl. first-person "player eyes"), tap-to-inspect assignments
+ * wrap-up tackles on the feet (no physics bodies), camera presets (incl. first-person "player eyes"), tap-to-inspect assignments
  * and a "where do you go?" quiz.
  */
 import { PerformanceMonitor } from '@react-three/drei'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
-import { Physics } from '@react-three/rapier'
 import { useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
@@ -16,6 +15,7 @@ import { buildDefense } from '../playbook/library'
 import type { DefenseCall, Play, Vec } from '../playbook/model'
 import { Button, Chip, Jersey, Panel, Segmented, Slab } from '../ui/kit'
 import { ReadsLayer, readCaption } from './reads'
+import { CarrierRing, Whistle } from './focus'
 import { describeAssignment, quizScore, quizTarget } from './assign'
 import { Athletes } from './athletes'
 import { Ball } from './ball'
@@ -23,7 +23,6 @@ import { baseCall, DefensePicker } from './DefensePicker'
 import { CAMERA_PRESETS, CameraRig, type CameraPreset, type CustomCam } from './camera'
 import { SceneCtx, type Playback, type RigOut, type RootOverride, type SceneShared } from './context'
 import { hex, readTeamColors, type TeamColors } from './kit'
-import { TacklePhysics } from './physics'
 import { QuizMarkers, Routes } from './routes'
 import { sampleBall, simulate, type SimResult } from './sim'
 import { Sky, Stadium } from './stadium'
@@ -387,13 +386,12 @@ export default function Sim3DPage({ play, opposing, teamName, initialCamera = 'c
           <group position={[0, 0, sim.los - 50]}>
             <Stadium colors={colors} teamName={teamName} fontReady={fontReady} crowd={!lite} />
           </group>
-          <Physics paused timeStep={1 / 60} gravity={[0, -10.73, 0]}>
-            <TacklePhysics />
-          </Physics>
           <Athletes colors={colors} homeTeam={homeTeam} selected={selected} fontReady={fontReady}
             hidden={preset === 'eyes' ? subject : -1}
             onPick={quiz ? undefined : (i) => setSelected((s) => (s === i ? -1 : i))} />
           <Ball />
+          <CarrierRing />
+          {!quiz && <Whistle t={uiT} />}
           <Routes sim={sim} players={routePlayers} emphasis={selected} />
           {!quiz && <ReadsLayer t={uiT} reads={showReads} coverage={coverageOn} />}
           {quiz?.phase === 'ask' && <QuizGround onPoint={(v) => setQuiz((q) => (q && q.phase === 'ask' ? { ...q, guess: v } : q))} />}
