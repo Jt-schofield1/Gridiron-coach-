@@ -7,6 +7,10 @@ ensemble-boxes==1.0.11  # MIT (pulls pandas BSD-3, numba BSD-2)
 supervision==0.30.0     # MIT. Last release with sv.ByteTrack that co-installs with rfdetr 1.12.1 (pydeprecate<0.10);
                         # 0.31+ moved ByteTrack to `trackers` (Apache-2.0), whose 2.7 needs pydeprecate>=0.12.
 pytest           # MIT
+# Packaging the exported model for the browser (training/quantize.py, heldout_eval.py) and its tests:
+onnx             # Apache-2.0
+onnxruntime      # MIT
+onnxconverter-common  # MIT (fp16 conversion)
 # Training adds (Kaggle kernel installs these; Kaggle images already have torch):
 #   rfdetr[train,onnx]==1.12.1   Apache-2.0 (torch BSD-3, transformers Apache-2.0, onnxruntime MIT)
 # Never: ultralytics / YOLOv5+ (AGPL), albumentationsx (AGPL).

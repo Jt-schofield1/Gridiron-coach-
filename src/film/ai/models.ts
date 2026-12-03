@@ -86,6 +86,27 @@ export const TIERS: Record<TierId, ModelTier> = {
   },
 }
 
+/**
+ * Stock COCO weights kept outside the tiers: the held-out baseline for a fine-tuned student
+ * (training/heldout_eval.py reads `nanoStock` from this file).
+ */
+export const STOCK: Record<'nanoStock', ModelTier> = {
+  nanoStock: {
+    id: 'fast',
+    label: 'Fast (standard)',
+    blurb: 'The stock RF-DETR Nano, trained on everyday photos (COCO) rather than football film.',
+    model: 'RF-DETR Nano',
+    repo: 'onnx-community/rfdetr_nano-ONNX',
+    revision: 'eae21cee0687a91bcf9fa071605c48d7705d2d91',
+    file: 'onnx/model.onnx',
+    bytes: 108_074_865,
+    inputSize: 384,
+    cocoAp: 48.4,
+    ...IMAGENET,
+    licence: apache('onnx-community/rfdetr_nano-ONNX'),
+  },
+}
+
 export const TIER_ORDER: TierId[] = ['fast', 'balanced', 'accurate']
 
 export function modelUrl(t: ModelTier): string {

@@ -60,5 +60,29 @@ def test_load_set_skips_ball_and_root_and_reads_crowd_as_ignore(tmp_path):
 
 
 def test_baseline_tiers_come_from_models_ts():
-    t = E.baseline_tier("fast")
+    t = E.baseline_tier(E.STUDENT_TIER["nano"])
     assert t["inputSize"] == 384 and t["url"].startswith("https://huggingface.co/") and t["bytes"] > 0
+
+
+def test_variants_are_scored_with_the_same_images_and_classmap(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_eval(path, images, size, cmap, label):
+        calls.append((str(path), size, cmap, label))
+        return {"model": label, "inputSize": size, "images": 1, "people": 2, "ap50": 0.8, "ms": 1.0,
+                "app": {"recall": 0.5, "precision": 0.5}, "recallBySize": {"small": {"recall": 0.5}}}
+
+    monkeypatch.setattr(E, "load_set", lambda coco, limit: [{}])
+    monkeypatch.setattr(E, "fetch_baseline", lambda t, cache: tmp_path / "base.onnx")
+    monkeypatch.setattr(E, "evaluate", fake_eval)
+    for f in ("fine.onnx", "fine-w8.onnx"):
+        (tmp_path / f).write_bytes(b"x" * 10)
+    (tmp_path / "model-card.json").write_text(json.dumps({"inputSize": 384}))
+    (tmp_path / "classmap.json").write_text(json.dumps({"0": "player"}))
+    assert E.main(["--coco", "c.json", "--model", str(tmp_path / "fine.onnx"), "--classmap", str(tmp_path / "classmap.json"),
+                   "--out", str(tmp_path / "eval.json"), "--variant", f"w8={tmp_path / 'fine-w8.onnx'}"]) == 0
+    assert [c[2] for c in calls] == [None, {0: "player"}, {0: "player"}]
+    assert calls[2][0].endswith("fine-w8.onnx") and calls[2][1] == 384
+    res = json.loads((tmp_path / "eval.json").read_text())
+    assert res["variants"]["w8"]["bytes"] == 10
+    assert "w8" in (tmp_path / "eval.md").read_text()

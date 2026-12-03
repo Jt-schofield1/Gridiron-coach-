@@ -35,7 +35,9 @@ STD = (0.229, 0.224, 0.225)
 COCO91 = {1: "player", 37: "ball"}
 COCO80 = {0: "player", 32: "ball"}
 REPO = Path(__file__).resolve().parents[1]
-STUDENT_TIER = {"nano": "fast", "small": "balanced", "medium": "accurate"}
+# The stock (COCO) model each student is compared with, by its key in src/film/ai/models.ts: the Fast tier
+# itself ships the fine-tuned Nano, so the stock Nano is kept there as `nanoStock`.
+STUDENT_TIER = {"nano": "nanoStock", "small": "balanced", "medium": "accurate"}
 
 
 # ---------- the browser's preprocessing and decoding
@@ -280,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cache", type=Path, default=Path("/tmp/models"))
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--variant", action="append", default=[], metavar="LABEL=PATH",
+                    help="also score another file of the same model (e.g. fp16/int8 from training/quantize.py); repeatable")
     a = ap.parse_args(argv)
 
     images = load_set(a.coco, a.limit)
@@ -288,14 +292,19 @@ def main(argv: list[str] | None = None) -> int:
     cmap = {int(k): v for k, v in json.loads(a.classmap.read_text()).items()}
     base = evaluate(fetch_baseline(tier, a.cache), images, tier["inputSize"], None, f"{tier['model']} (baseline, {tier['tier']})")
     fine = evaluate(a.model, images, int(size), cmap, f"fine-tuned {a.student} {size}")
+    variants = {}
+    for v in a.variant:
+        label, _, path = v.partition("=")
+        variants[label] = evaluate(Path(path), images, int(size), cmap, f"fine-tuned {a.student} {size} {label}")
+        variants[label]["bytes"] = Path(path).stat().st_size
     res = {"set": "nfl-amfb held-out test split", "baseline": base, "finetuned": fine,
-           "beats_baseline": fine["ap50"] > base["ap50"]}
+           "beats_baseline": fine["ap50"] > base["ap50"], "variants": variants}
     a.out.write_text(json.dumps(res, indent=1, default=_plain))
-    md = table([base, fine], "Held-out nfl-amfb test split")
+    md = table([base, fine, *variants.values()], "Held-out nfl-amfb test split")
     a.out.with_suffix(".md").write_text(md + "\n")
     print(md)
     print("COMPARE " + json.dumps(default=_plain, obj={"images": base["images"], **{k: {"recall": r["app"]["recall"], "precision": r["app"]["precision"], "ap50": r["ap50"]}
-                                                                  for k, r in (("baseline", base), ("finetuned", fine))}}))
+                                                                  for k, r in (("baseline", base), ("finetuned", fine), *variants.items())}}))
     return 0
 
 
