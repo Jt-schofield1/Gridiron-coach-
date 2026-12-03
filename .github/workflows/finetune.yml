@@ -8,11 +8,13 @@
 # mode=push     upload code + params (+ API keys) as a private dataset and start the kernel; returns at once
 # mode=collect  one status check; when the kernel is done, download the model + eval report as an artifact
 # mode=smoke    the same kernel on this CPU runner: a handful of images, 1 epoch of Nano (plumbing check)
+# mode=eval     no GPU: re-run the held-out check on this CPU runner for a finished collect run's model
+#               (input source_run = that run's id; its detector-finetune-<id> artifact must not have expired)
 name: Detector fine-tune
 on:
   workflow_dispatch:
     inputs:
-      mode: { description: 'push = start on Kaggle, collect = fetch the result, smoke = CPU plumbing check', type: choice, options: [push, collect, smoke], default: push }
+      mode: { description: 'push = start on Kaggle, collect = fetch the result, smoke = CPU plumbing check, eval = held-out check of a collected model', type: choice, options: [push, collect, smoke, eval], default: push }
       sources: { description: 'data sources (roboflow,commons,dvids)', default: 'roboflow,commons,dvids' }
       student: { description: 'student model (nano = Fast tier, small = Balanced tier)', type: choice, options: [nano, small], default: nano }
       resolution: { description: 'student input size (384 Fast, 512 Balanced; divisible by 32)', default: '384' }
@@ -21,13 +23,14 @@ on:
       max_frames: { description: 'teacher budget in 10 fps video frames', default: '6000' }
       max_videos: { description: 'max public-domain videos per source', default: '40' }
       thumbs: { description: 'print N sample thumbnails per licence-clean Roboflow set (footage check, in the kernel log)', default: '3' }
+      source_run: { description: 'eval only: id of the collect run whose model to evaluate', default: '' }
 concurrency: { group: detector-finetune, cancel-in-progress: false }
 defaults:
   run:
     shell: bash
 jobs:
   kaggle:
-    if: inputs.mode != 'smoke'
+    if: inputs.mode == 'push' || inputs.mode == 'collect'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -101,3 +104,66 @@ jobs:
           python training/kaggle/kernel.py
       - uses: actions/upload-artifact@v4
         with: { name: model-smoke, path: /tmp/out/, retention-days: 7 }
+
+  # Baseline vs fine-tuned on the held-out nfl-amfb test split, on CPU, for a model a collect run already
+  # downloaded: the same training/heldout_eval.py the kernel runs, without another GPU run. The test split is
+  # only ever evaluated on (fetch.heldout_nfl); nothing here trains.
+  eval:
+    if: inputs.mode == 'eval'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { actions: read, contents: read }
+    env:
+      ROBOFLOW_API_KEY: ${{ secrets.ROBOFLOW_API_KEY }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+    steps:
+      - name: Check inputs (secret present / missing only)
+        run: |
+          if ! [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then echo "::error title=source_run::set source_run to the id of a finished collect run"; exit 1; fi
+          if [ -z "$ROBOFLOW_API_KEY" ]; then echo "::error title=ROBOFLOW_API_KEY missing::needed to fetch the held-out test split"; exit 1; fi
+          echo "- ROBOFLOW_API_KEY: present; model from run $SOURCE_RUN" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q numpy pillow onnxruntime
+      - uses: actions/download-artifact@v4
+        with:
+          name: detector-finetune-${{ inputs.source_run }}
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          path: /tmp/src
+      - name: Model files in the artifact
+        run: find /tmp/src -maxdepth 4 -type f -printf '%10s  %P\n' | sort -k2
+      - name: Kernel log digest (data make-up, pseudo-label yield, rate limits)
+        run: |
+          log=$(find /tmp/src -name '*.log' | head -1)
+          [ -n "$log" ] || { echo "no kernel log in the artifact"; exit 0; }
+          grep -aE 'VET .*"accepted": true|SET |COMMONS|FRAMES|PSEUDO|DATASET|running total|query |frame budget|stopped|capping epochs' "$log" | cut -c1-600 || true
+          echo "HTTP 429 lines: $(grep -ac '429' "$log" || true)"
+          grep -aE '429' "$log" | cut -c1-200 | sort | uniq -c | sort -rn | head -20 || true
+      - name: Held-out nfl-amfb test split (evaluation only)
+        run: |
+          python - <<'EOF'
+          import os
+          from pathlib import Path
+          from training import fetch
+          ann = fetch.heldout_nfl(Path("/tmp/heldout/nfl-amfb"), os.environ["ROBOFLOW_API_KEY"])
+          if not ann:
+              raise SystemExit("held-out test split not fetched")
+          print("held-out test split:", ann)
+          EOF
+      - name: Baseline vs fine-tuned
+        run: |
+          model=$(find /tmp/src -name '*.onnx' | head -1)
+          [ -n "$model" ] || { echo "::error::no .onnx in the artifact of run $SOURCE_RUN"; exit 1; }
+          dir=$(dirname "$model")
+          mkdir -p /tmp/eval
+          cp "$dir"/*.json /tmp/eval/ 2>/dev/null || true
+          student=$(python -c "import json,sys; print(json.load(open(sys.argv[1])).get('model', 'nano'))" "$dir/model-card.json" 2>/dev/null || echo nano)
+          case "$student" in *small*) student=small ;; *medium*) student=medium ;; *) student=nano ;; esac
+          python -m training.heldout_eval --coco /tmp/heldout/nfl-amfb/test/_annotations.coco.json --student "$student" \
+            --model "$model" --classmap "$dir/classmap.json" --cache /tmp/models --out /tmp/eval/eval.json | tee /tmp/eval/eval.log
+          { cat /tmp/eval/eval.md; echo; grep '^COMPARE' /tmp/eval/eval.log; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'detector-eval-${{ inputs.source_run }}-${{ github.run_id }}', path: /tmp/eval/, retention-days: 30, if-no-files-found: ignore }
