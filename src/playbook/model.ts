@@ -39,6 +39,8 @@ export interface Action {
   finish?: 'kick' | 'wrap' | 'lead'
   /** Play-action / option: the player this one fakes to (QB) or reads (option). */
   fake?: string
+  /** One-tap preset this action was made from (src/playbook/quick.ts), so its depth can be stepped. Dropped when the path is reshaped by hand. */
+  preset?: { id: string; depth?: number }
 }
 
 /** Blocking techniques understood by the 3D sim (src/sim3d/blocking.ts). */
@@ -139,6 +141,8 @@ export interface Play {
   call?: DefenseCall
   /** Library entry this play was cloned from (src/playbook/library). */
   libraryId?: string
+  /** Spin-offs: the play this one is a variation of (always the family's base play, never another variation). */
+  parentId?: string
 }
 
 export const FIELD = { width: 53.333, length: 120, hash: 6.167 /* college/HS hash from center ~ */ }
