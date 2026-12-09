@@ -5,7 +5,7 @@ import { cloud } from '../sync/firebase'
 import { Check, ChevronLeft, Plus, Trash2, Upload, Wand2 } from 'lucide-react'
 import { db, uid } from '../data/db'
 import { topLevel, type Level, type Player, type Staff, type StaffRole, type Team } from '../data/types'
-import { levelFor, sampleGrades } from '../data/level'
+import { levelFor, rosterExample, sampleGrades } from '../data/level'
 import { useApp } from '../app/store'
 import { Button, Chip, Field, FieldProgress, Group, inputCls, Jersey, Panel, Slab, Segmented, spring, Wipe } from '../ui/kit'
 import { ColorPicker, TeamPreview } from '../ui/teamLook'
@@ -294,7 +294,7 @@ function StepRoster({ d, up, count, preview }: StepProps & { count: number; prev
       <H title="Your roster" sub="Paste straight from Excel, Google Sheets or a Hudl export. We figure out the columns and build your depth chart from it." />
       <div className="grid max-w-2xl gap-3">
         <textarea aria-label="Roster" className={`${inputCls} min-h-44 py-3 text-base [tab-size:14]`} value={d.rosterText} onChange={(e) => up({ rosterText: e.target.value })}
-          placeholder={'#\tFirst\tLast\tPos\tGrade\n7\tMarcus\tHill\tQB/S\t11\n55\tDre\tJones\tOL\t12'} />
+          placeholder={rosterExample(d.levels)} />
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 border-2 border-ink px-4 font-semibold hover:bg-ink hover:text-bg">
             <Upload size={18} />Upload CSV<input type="file" accept=".csv,.txt,.tsv" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
@@ -332,7 +332,8 @@ function StepBuild({ d, run, onDone }: { d: Draft; run: () => Promise<{ staff: n
     `Painted the app in ${d.school}${d.mascot ? ' ' + d.mascot : ''} colors`,
     `Added ${res.staff} coach${res.staff === 1 ? '' : 'es'} with their permissions`,
     `Loaded ${res.players} players`,
-    `Built ${res.depth} depth charts`,
+    res.depth === 0 ? 'Depth chart ready for when your roster is in'
+      : d.levels.length > 1 ? `Built depth charts for all ${d.levels.length} levels` : 'Built your depth chart: offense, defense and special teams',
     `Added ${res.plays} starter plays from the library`,
     'Your program is ready',
   ] : []

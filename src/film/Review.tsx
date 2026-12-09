@@ -123,9 +123,9 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
   const seg = play.segment
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_380px] lg:overflow-hidden" data-testid="review">
+    <div className="grid h-full min-h-0 grid-cols-1 overflow-y-auto xl:grid-cols-[minmax(0,1fr)_380px] xl:overflow-hidden" data-testid="review">
       {/* video + tags */}
-      <div className="min-w-0 lg:overflow-y-auto">
+      <div className="min-w-0 xl:overflow-y-auto">
         <div className="bg-ink">
           <div className="relative mx-auto" style={{ aspectRatio: ratio, maxWidth: `min(100%, calc(58dvh * ${ratio}))` }}>
             <video ref={video} src={url} playsInline preload="auto" className="absolute inset-0 size-full" data-testid="film-video"
@@ -174,8 +174,8 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
           </motion.div>
         )}
 
-        {/* play list: under the video on iPad */}
-        <div className="max-h-80 overflow-y-auto border-b border-line bg-surface lg:hidden" aria-label="Plays">
+        {/* play list: under the video on iPad (portrait 12.9-inch included: beside it, the tags get squeezed) */}
+        <div className="max-h-80 overflow-y-auto border-b border-line bg-surface xl:hidden" aria-label="Plays">
           <PlayList plays={plays} idx={idx} select={select} compact filter={filter} />
         </div>
 
@@ -183,7 +183,7 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
       </div>
 
       {/* play list: beside the video on laptop */}
-      <aside className="hidden overflow-y-auto border-l border-line bg-surface lg:block" aria-label="Plays" data-testid="play-list">
+      <aside className="hidden overflow-y-auto border-l border-line bg-surface xl:block" aria-label="Plays" data-testid="play-list">
         <PlayList plays={plays} idx={idx} select={select} filter={filter} />
       </aside>
       <Toast toast={toast} onDone={() => setToast(null)} />

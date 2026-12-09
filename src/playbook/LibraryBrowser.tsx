@@ -6,7 +6,10 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, Check, Plus, Search } from 'lucide-react'
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useApp } from '../app/store'
 import { uid } from '../data/db'
+import { LEVELS } from '../data/labels'
+import { LEVEL_ORDER, type Level } from '../data/types'
 import { SIDE_LABEL } from '../sync/roles'
 import { useRole } from '../sync/useRole'
 import { Button, Chip, HashRule, Segmented, Slab, Toast, inputCls, spring, type ToastMsg } from '../ui/kit'
@@ -19,13 +22,13 @@ import type { Play, PlayPlayer } from './model'
 import { PlayDiagram } from './PlayDiagram'
 import { nextCallNumber, savePlay } from './plays'
 import { Sheet } from './Sheet'
+import { fitsProgram, libraryTier, programTier, type Tier } from './starter'
 
 type LibSide = 'O' | 'D'
 /** One tile: library id, display name and a short line under it. */
 interface Item { id: string; name: string; meta: string }
 
 const CALLS = distinctCalls()
-const FORMATIONS = offenseFormations()
 /** Defensive calls are drawn against the same balanced pro look buildDefense aligns to. */
 const GHOST: PlayPlayer[] = formationById('pistol-ace')!.players()
 const QB = { under: 'under center', gun: 'shotgun', pistol: 'pistol' } as const
@@ -35,6 +38,8 @@ function offMeta(formation: string) {
 }
 /** Tiles shown per group before "Show all". */
 const PEEK = 8
+/** Shown on a tile that asks more than the program installs, when the coach browses everything. */
+const TIER_NOTE: Record<Tier, string> = { basic: '', jv: 'JV and up', varsity: 'Varsity level' }
 
 export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
   side: LibSide
@@ -53,18 +58,26 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
   const clearToast = useCallback(() => setToast(null), [])
   // Call numbers handed out before the live query catches up (two quick taps must not share one).
   const pending = useRef<Play[]>([])
+  // The program's level carries into the library: a middle school staff sees what fits its kids first.
+  const levels = useApp((s) => s.team?.levels) ?? (['varsity'] as Level[])
+  const tier = programTier(levels)
+  const levelName = LEVELS.find((l) => l.id === LEVEL_ORDER.filter((x) => levels.includes(x)).at(-1))?.label ?? 'Varsity'
+  const [fitOnly, setFitOnly] = useState(tier !== 'varsity')
+  const offense = useMemo(() => (fitOnly ? OFFENSE_CATALOG.filter((e) => fitsProgram(e.id, levels)) : OFFENSE_CATALOG), [fitOnly, levels])
+  const calls = useMemo(() => (fitOnly ? CALLS.filter((e) => fitsProgram(e.id, levels)) : CALLS), [fitOnly, levels])
+  const formations = useMemo(() => offenseFormations(offense), [offense])
 
   const copies = useMemo(() => libraryCopies([...plays, ...pending.current]), [plays])
   const groups: Group<Item>[] = useMemo(() => {
     if (side === 'O') {
-      return groupOffense(filterOffense(OFFENSE_CATALOG, off), off.groupBy).map((g) => ({
+      return groupOffense(filterOffense(offense, off), off.groupBy).map((g) => ({
         ...g, items: g.items.map((e) => ({ id: e.id, name: e.name, meta: off.groupBy === 'concept' ? offMeta(e.formation) : e.type === 'run' ? 'Run' : 'Pass' })),
       }))
     }
-    return groupCalls(filterCalls(CALLS, def)).map((g) => ({
+    return groupCalls(filterCalls(calls, def)).map((g) => ({
       ...g, items: g.items.map((e) => ({ id: e.id, name: e.name, meta: (e.call.pressure === 'none' ? COVERAGES.find((c) => c.id === e.call.coverage) : PRESSURES.find((p) => p.id === e.call.pressure))?.blurb ?? '' })),
     }))
-  }, [side, off, def])
+  }, [side, off, def, offense, calls])
   const shown = groups.reduce((n, g) => n + g.items.length, 0)
 
   const add = async (item: Item) => {
@@ -98,7 +111,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
           <div role="tablist" aria-label="Side of the ball" className="flex">
             {(['O', 'D'] as const).map((s) => {
               const on = side === s
-              const n = s === 'O' ? OFFENSE_CATALOG.length : CALLS.length
+              const n = s === 'O' ? offense.length : calls.length
               return (
                 <button key={s} type="button" role="tab" aria-selected={on} onClick={() => onSide(s)} data-testid={`library-${s}`}
                   className={`relative -ml-px flex min-h-14 items-baseline gap-2 px-6 ${on ? 'text-on-primary' : 'text-ink'}`}>
@@ -118,6 +131,16 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
           </p>
         )}
 
+        {tier !== 'varsity' && (
+          <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="library-level">
+            <Segmented label="Which plays" value={fitOnly ? 'fit' : 'all'} onChange={(v) => setFitOnly(v === 'fit')}
+              options={[{ id: 'fit', label: `Fits ${levelName === 'JV' ? 'JV' : levelName.toLowerCase()}` }, { id: 'all', label: 'Everything' }]} />
+            <p className="min-w-0 flex-1 basis-64 text-sm text-muted">{fitOnly
+              ? `Plays ${levelName === 'Middle school' ? 'middle schoolers' : 'your players'} can learn in a season: one blocking rule, quick throws, simple coverages.`
+              : 'Plays above your level are marked, for when your players are ready.'}</p>
+          </div>
+        )}
+
         {/* filters */}
         <div className="mt-7 flex flex-wrap items-end gap-x-6 gap-y-3">
           <label className="relative min-w-60 flex-1">
@@ -131,7 +154,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
               <select value={off.formation} onChange={(e) => setOff((f) => ({ ...f, formation: e.target.value }))} aria-label="Formation filter"
                 className={`${inputCls} cursor-pointer appearance-none`}>
                 <option value="all">Every formation</option>
-                {FORMATIONS.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                {formations.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
               </select>
             </div>
           )}
@@ -171,7 +194,7 @@ export function LibraryBrowser({ side, onSide, plays, onClose, onOpen }: {
         ) : (
           <div className="space-y-10 pt-6">
             {groups.map((g) => (
-              <LibGroup key={`${side}-${g.key}`} group={g} side={side} canAdd={canAdd} copies={copies}
+              <LibGroup key={`${side}-${g.key}`} group={g} side={side} canAdd={canAdd} copies={copies} tier={tier}
                 onAdd={add} onOpen={openCopy} onDetail={setDetail} />
             ))}
           </div>
@@ -198,8 +221,8 @@ function ChipRow({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function LibGroup({ group, side, canAdd, copies, onAdd, onOpen, onDetail }: {
-  group: Group<Item>; side: LibSide; canAdd: boolean; copies: Map<string, string>
+function LibGroup({ group, side, canAdd, copies, tier, onAdd, onOpen, onDetail }: {
+  group: Group<Item>; side: LibSide; canAdd: boolean; copies: Map<string, string>; tier: Tier
   onAdd: (i: Item) => void; onOpen: (libraryId: string) => void; onDetail: (i: Item) => void
 }) {
   const [all, setAll] = useState(false)
@@ -218,7 +241,7 @@ function LibGroup({ group, side, canAdd, copies, onAdd, onOpen, onDetail }: {
       <ul className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] border-l border-t border-line">
         {items.map((it) => (
           <li key={it.id} className="border-b border-r border-line bg-surface">
-            <Tile item={it} side={side} canAdd={canAdd} inBook={copies.has(it.id)} onAdd={() => onAdd(it)} onOpen={() => onOpen(it.id)} onDetail={() => onDetail(it)} />
+            <Tile item={it} side={side} canAdd={canAdd} inBook={copies.has(it.id)} above={aboveNote(it.id, tier)} onAdd={() => onAdd(it)} onOpen={() => onOpen(it.id)} onDetail={() => onDetail(it)} />
           </li>
         ))}
       </ul>
@@ -231,8 +254,15 @@ function LibGroup({ group, side, canAdd, copies, onAdd, onOpen, onDetail }: {
   )
 }
 
-const Tile = memo(function Tile({ item, side, canAdd, inBook, onAdd, onOpen, onDetail }: {
-  item: Item; side: LibSide; canAdd: boolean; inBook: boolean; onAdd: () => void; onOpen: () => void; onDetail: () => void
+/** "JV and up" / "Varsity level" when a library play asks more than the program installs. */
+function aboveNote(libraryId: string, tier: Tier): string {
+  const t = libraryTier(libraryId)
+  const order: Tier[] = ['basic', 'jv', 'varsity']
+  return order.indexOf(t) > order.indexOf(tier) ? TIER_NOTE[t] : ''
+}
+
+const Tile = memo(function Tile({ item, side, canAdd, inBook, above, onAdd, onOpen, onDetail }: {
+  item: Item; side: LibSide; canAdd: boolean; inBook: boolean; above: string; onAdd: () => void; onOpen: () => void; onDetail: () => void
 }) {
   const play = useMemo(() => libraryPlay(item.id), [item.id])
   if (!play) return null
@@ -248,6 +278,7 @@ const Tile = memo(function Tile({ item, side, canAdd, inBook, onAdd, onOpen, onD
         </div>
       </motion.button>
       <div className="flex min-h-12 items-center justify-end gap-1 px-1.5 pb-1.5">
+        {above && !inBook && <span className="mr-auto px-1.5 text-sm font-semibold text-muted" data-testid="library-above">{above}</span>}
         {inBook && (
           <button type="button" onClick={onOpen} className="mr-auto inline-flex min-h-11 items-center gap-1.5 px-2 text-sm font-semibold text-primary-text" aria-label={`Open ${item.name} from your playbook`}>
             <Check className="size-4" />In playbook
@@ -290,7 +321,7 @@ function Detail({ item, side, canAdd, inBook, onClose, onAdd, onOpen }: {
         </dl>
       )}
       {play.notes && <p className="mt-4 max-w-prose">{play.notes}</p>}
-      {side === 'D' && <p className="mt-3 text-sm text-muted">Shown against a balanced pro set. Every defender carries his rule, so the 3D sim re-aligns him against whatever the offense lines up in.</p>}
+      {side === 'D' && <p className="mt-3 text-sm text-muted">Shown against a balanced pro set. Every defender carries a rule, so the 3D sim re-aligns each one against whatever the offense lines up in.</p>}
     </Sheet>
   )
 }

@@ -166,7 +166,7 @@ const IZ: Gen = (c) => {
   if (c.up) blk(c.up, 'lead', [v(c.ps * 1.5, -1), v(c.ps * 2.2, 2.5)])
   stalk(c)
   const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
-  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Inside zone: covered = block him, uncovered = combo to the backer. Aim: playside guard\'s outside hip, read the first down lineman past the center (bang, bend or bounce).' }
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Inside zone: covered = block the defender on you, uncovered = combo to the backer. Aim: playside guard\'s outside hip, read the first down lineman past the center (bang, bend or bounce).' }
 }
 
 const ZONE_READ: Gen = (c) => {
@@ -178,7 +178,7 @@ const ZONE_READ: Gen = (c) => {
   stalk(c)
   const aim = gapX(c.f, 'A', c.ps) + c.ps * 1.0
   const keep = [v(c.QB.at.x - c.ps * 1.5, c.QB.at.y + 0.6), v(c.QB.at.x - c.ps * 4.5, -0.5), v(c.QB.at.x - c.ps * 6, 8)]
-  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps), { fake: 'read' }, keep, { minT: 0.8 }), notes: 'Zone read: line zones playside, the backside end is unblocked. He crashes = QB keeps; he stays = give.' }
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps), { fake: 'read' }, keep, { minT: 0.8 }), notes: 'Zone read: line zones playside, the backside end is unblocked. End crashes = QB keeps; end stays home = give.' }
 }
 
 const OZ: Gen = (c) => {
@@ -244,7 +244,7 @@ function gapScheme(c: Ctx, opts: { counter?: boolean; qb?: boolean; trap?: boole
     ballPath: bp,
     notes: opts.counter
       ? 'Counter GT: down blocks play side; the backside guard pulls and kicks out the end man, the backside tackle pulls and wraps through for the backer.'
-      : 'Power: down blocks play side, double the 3-technique if you have him; the back kicks out the end man; the backside guard pulls and wraps for the playside backer.',
+      : 'Power: down blocks play side, double the 3-technique if you have one; the back kicks out the end man; the backside guard pulls and wraps for the playside backer.',
   }
 }
 const POWER: Gen = (c) => gapScheme(c, {})
@@ -336,7 +336,7 @@ const SPEED_OPTION: Gen = (c) => {
   const pitchKey = (c.teP?.at.x ?? c.PT.at.x) + c.ps * 1.5
   c.QB.actions = [{ kind: 'run', path: [v(c.QB.at.x + c.ps * 2.5, c.QB.at.y + 1.2), v(pitchKey - c.ps * 1.5, -1.6), v(pitchKey, 1), v(pitchKey + c.ps * 0.5, 10)], style: 'curve', fake: 'pitch' }]
   c.tail.actions = [{ kind: 'run', path: [v(c.tail.at.x + c.ps * 4, c.tail.at.y), v(pitchKey + c.ps * 4, -3.2), v(pitchKey + c.ps * 6.5, 1), v(pitchKey + c.ps * 7.5, 12)], style: 'curve' }]
-  return { ballPath: snapOnly(), notes: 'Speed option: QB attacks the end man\'s outside shoulder. He takes the QB = pitch; he widens = QB turns up. Tight end arcs to the force player.' }
+  return { ballPath: snapOnly(), notes: 'Speed option: QB attacks the end man\'s outside shoulder. End takes the QB = pitch; end widens = QB turns up. Tight end arcs to the force player.' }
 }
 
 const WHAM: Gen = (c) => {
@@ -353,7 +353,7 @@ const WHAM: Gen = (c) => {
   blk(whammer, 'wham', [v(whammer.at.x + (c.PG.at.x - whammer.at.x) * 0.6, -1.4), v(c.PG.at.x + c.ps * 0.6, -0.4)], { dir: c.dir })
   stalk(c)
   const aim = c.PG.at.x + c.ps * 0.2
-  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Wham: the playside guard climbs and leaves the 3-technique; the tight end comes across and whams him. Back hits the B gap.' }
+  return { ballPath: handoff(c, c.tail, runPath(c.tail.at, aim, c.ps)), notes: 'Wham: the playside guard climbs and leaves the 3-technique; the tight end comes across and whams that tackle. Back hits the B gap.' }
 }
 
 const ISO: Gen = (c) => {
@@ -435,7 +435,7 @@ const FOUR_VERTS: Gen = (c) => {
   for (const side of [S, W]) side.forEach((q, i) => rt(q, i === 0 ? R.go(q) : R.seam(q), 'curve'))
   if (c.tail) rt(c.tail, R.check(c.tail, c.f.strength), 'curve')
   const seam = S[1] ?? W[1]
-  return passPlay(c, seam, 5, 0.25, 'Four verticals: outside go routes, inside seams bend to the hashes. Read the middle safety: throw the seam away from him.', false, [W[1], S[0], W[0], c.tail])
+  return passPlay(c, seam, 5, 0.25, 'Four verticals: outside go routes, inside seams bend to the hashes. Read the middle safety: throw the seam away from that safety.', false, [W[1], S[0], W[0], c.tail])
 }
 
 const MESH: Gen = (c) => {
@@ -457,7 +457,7 @@ const SMASH: Gen = (c) => {
   for (const side of [S, W]) {
     side.forEach((q, i) => rt(q, i === 0 ? R.hitch(q) : i === 1 ? R.corner(q) : R.sit(q)))
   }
-  return passPlay(c, S[1], 5, 0.2, 'Smash: #1 hitch at 5, #2 corner at 10-12. High-low the corner: he sinks = hitch, he squats = corner.', true, [S[0], W[0]])
+  return passPlay(c, S[1], 5, 0.2, 'Smash: #1 hitch at 5, #2 corner at 10-12. High-low the corner: corner sinks = hitch, corner squats = corner route.', true, [S[0], W[0]])
 }
 
 const FLOOD: Gen = (c) => {
@@ -636,7 +636,7 @@ export function buildOffense(formationId: string, concept: string, dir: Dir = 'R
   const side = isRun ? ` ${dir === 'R' ? 'Rt' : 'Lt'}` : ''
   return {
     name: `${fm.name} ${concept}${side}`, side: 'O', formation: fm.name, concept, type: out.type ?? (isRun ? 'run' : 'pass'),
-    tags: ['library', isRun ? 'run' : 'pass'], players: c.pl, ballPath: out.ballPath, notes: out.notes,
+    tags: [isRun ? 'run' : 'pass'], players: c.pl, ballPath: out.ballPath, notes: out.notes,
     libraryId: `off:${formationId}:${concept}:${dir}`,
   }
 }

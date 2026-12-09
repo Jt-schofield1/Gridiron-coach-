@@ -7,7 +7,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ChevronLeft, Printer } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useApp } from '../app/store'
 import { useDocumentTitle } from '../app/useDocumentTitle'
 import { db } from '../data/db'
@@ -15,6 +15,7 @@ import { LEVELS, teamName } from '../data/labels'
 import { defaultLevel } from '../data/level'
 import { LEVEL_ORDER, type Level, type Player } from '../data/types'
 import { Button, Segmented, Slab } from '../ui/kit'
+import { allTags } from '../playbook/plays'
 import { STATUS_MARK, callGroups, depthSections, rosterRows, type RosterSort } from './sheets'
 
 type Kind = 'depth' | 'roster' | 'calls'
@@ -47,9 +48,10 @@ export default function PrintPage() {
     return () => clearTimeout(t)
   }, [ready]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!(kind in TITLE)) return null
+  // an old or mistyped link (/print/playbook) lands on a real sheet instead of a blank page
+  if (!(kind in TITLE)) return <Navigate to={/play|call/.test(kind) ? '/print/calls' : '/print/depth'} replace />
   if (!ready) return null
-  const tags = [...new Set(plays.flatMap((p) => p.tags))].sort()
+  const tags = allTags(plays)
   const shown = kind === 'calls' && tag !== 'all' ? plays.filter((p) => p.tags.includes(tag)) : plays
   const sub = [kind !== 'calls' && level !== 'all' && levels.length > 1 ? LV(level) : kind === 'roster' && levels.length > 1 ? 'All levels' : null, kind === 'calls' && tag !== 'all' ? `Tag: ${tag}` : null, date].filter(Boolean).join(', ')
 

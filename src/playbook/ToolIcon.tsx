@@ -22,10 +22,10 @@ export const TOOL_INFO: Record<Tool, { label: string; key: string; hint: string 
   route: { label: 'Route', key: 'R', hint: 'Drag from a receiver to draw a route, or tap the player then tap each cut.' },
   run: { label: 'Run', key: 'U', hint: 'Drag from the ball carrier along the run path.' },
   block: { label: 'Block', key: 'B', hint: 'Drag from a blocker toward the defender or landmark.' },
-  motion: { label: 'Motion', key: 'M', hint: 'Pre-snap motion. Drag from the player to where he is at the snap.' },
+  motion: { label: 'Motion', key: 'M', hint: 'Pre-snap motion. Drag from the player to where they are at the snap.' },
   blitz: { label: 'Rush', key: 'K', hint: 'Drag from a defender to draw a rush, stunt or blitz path.' },
-  zone: { label: 'Zone', key: 'Z', hint: 'Drag from a defender to the center of his zone drop.' },
-  man: { label: 'Man', key: 'N', hint: 'Drag from a defender to the receiver he covers.' },
+  zone: { label: 'Zone', key: 'Z', hint: 'Drag from a defender to the center of their zone drop.' },
+  man: { label: 'Man', key: 'N', hint: 'Drag from a defender to the receiver they cover.' },
 }
 
 export const TOOLS_BY_SIDE: Record<'O' | 'D' | 'ST', Tool[]> = {
