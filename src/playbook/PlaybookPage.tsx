@@ -21,7 +21,7 @@ import { reformPlay } from './reform'
 import { useRole } from '../sync/useRole'
 import { SIDE_LABEL, writableSides } from '../sync/roles'
 import {
-  BLANK, EMPTY_FILTER, allFormations, allTags, deletePlay, duplicatePlay, filterPlays, formationPlayers, formationsFor, newPlay, savePlay, usePlays,
+  BLANK, EMPTY_FILTER, allFormations, allTags, shownTags, deletePlay, duplicatePlay, filterPlays, formationPlayers, formationsFor, newPlay, savePlay, usePlays,
   familyOf, groupFamilies, makeVariation, reparentAfterDelete,
   type PlayFilter,
 } from './plays'
@@ -297,9 +297,9 @@ const PlayRow = memo(function PlayRow({ play, wall, editable, base, variations, 
             <div className="min-w-0 flex-1">
               <h2 className="font-display text-3xl transition-colors group-hover:text-primary-text">{play.name}</h2>
               <div className="mt-1">{meta}</div>
-              {play.tags.length > 0 && (
+              {shownTags(play.tags).length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {play.tags.slice(0, 5).map((t) => <span key={t} className="bg-primary-soft px-2 py-0.5 text-sm font-semibold text-on-primary-soft">{t}</span>)}
+                  {shownTags(play.tags).slice(0, 5).map((t) => <span key={t} className="bg-primary-soft px-2 py-0.5 text-sm font-semibold text-on-primary-soft">{t}</span>)}
                 </div>
               )}
             </div>

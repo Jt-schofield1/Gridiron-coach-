@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { defaultLevel, levelFor, nearestLevel, rememberLevel, sampleGrades } from './level'
+import { defaultLevel, levelFor, nearestLevel, rememberLevel, rosterExample, sampleGrades } from './level'
+import type { Level } from './types'
 import { levelForGrade } from '../roster/parseRoster'
 
 const store = new Map<string, string>()
@@ -34,5 +35,14 @@ describe('levels', () => {
     expect(sampleGrades(['middle', 'varsity'])).toEqual([7, 8, 11, 12])
     expect(sampleGrades([]).every((g) => g >= 11)).toBe(true)
     for (const g of sampleGrades(['middle'])) expect(levelForGrade(g)).toBe('middle')
+  })
+})
+
+describe('roster paste example', () => {
+  it('shows grades from the program’s own levels', () => {
+    const grades = (levels: Level[]) => rosterExample(levels).split('\n').slice(1).map((r) => Number(r.split('\t').at(-1)))
+    expect(grades(['middle']).every((g) => g === 7 || g === 8)).toBe(true)
+    expect(grades(['varsity']).every((g) => g >= 11)).toBe(true)
+    expect(rosterExample(['middle']).split('\n')[0]).toBe('#\tFirst\tLast\tPos\tGrade')
   })
 })

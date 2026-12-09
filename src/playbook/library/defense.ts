@@ -314,7 +314,7 @@ export const PRESSURES: PressureDef[] = [
     },
   },
   {
-    id: 'corner', name: 'Corner blitz', blurb: 'Boundary corner comes off the edge, free safety rotates to his third', forces: 'c3s',
+    id: 'corner', name: 'Corner blitz', blurb: 'Boundary corner comes off the edge, free safety rotates to the vacated third', forces: 'c3s',
     apply: (m) => {
       const cb = m.get('CB_W'), fs = m.get('FS'), ss = m.get('SS')
       if (cb) { cb.align = onRec('W', 1, 'in', 4, 1.5); cb.job = { kind: 'blitz', gap: 'D', side: 'W' }; cb.role = 'Corner blitz'; cb.fit = { gap: 'force', side: 'W', vsPull: 'spill' } }
@@ -323,7 +323,7 @@ export const PRESSURES: PressureDef[] = [
     },
   },
   {
-    id: 'te-twist', name: 'T-E twist', blurb: 'Strong tackle penetrates outside, end loops under him',
+    id: 'te-twist', name: 'T-E twist', blurb: 'Strong tackle penetrates outside, end loops under the tackle',
     apply: (m) => {
       const t = m.get('DT_S') ?? m.get('NT'), e = m.get('DE_S')
       const tr = t && rushOf(t), er = e && rushOf(e)
@@ -510,7 +510,7 @@ export function buildDefense(call: DefenseCall, offense?: Pick<Play, 'players'> 
   return {
     name: callName(call), side: 'D', formation: FRONTS.find((x) => x.id === call.front)?.name ?? call.front,
     concept: COVERAGES.find((x) => x.id === call.coverage)?.name, type: call.pressure !== 'none' ? 'pressure' : 'coverage',
-    tags: ['library', 'defense'], players, call: { ...call, autoAlign: true }, libraryId: `def:${call.front}:${call.coverage}:${call.pressure}`,
+    tags: call.pressure !== 'none' ? ['blitz'] : [], players, call: { ...call, autoAlign: true }, libraryId: `def:${call.front}:${call.coverage}:${call.pressure}`,
   }
 }
 

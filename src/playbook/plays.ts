@@ -60,8 +60,13 @@ export function filterPlays(plays: Play[], f: PlayFilter): Play[] {
     .sort((a, b) => (a.callNumber ?? 9999) - (b.callNumber ?? 9999) || a.name.localeCompare(b.name))
 }
 
+/**
+ * Tags a coach sees. Library copies used to carry a bookkeeping "library" tag (the link is libraryId
+ * now); older books still have it, and it means nothing on a filter chip or a call sheet.
+ */
+export const shownTags = (tags: string[]) => tags.filter((t) => t !== 'library')
 export function allTags(plays: Play[]): string[] {
-  return [...new Set(plays.flatMap((p) => p.tags))].sort((a, b) => a.localeCompare(b))
+  return [...new Set(plays.flatMap((p) => shownTags(p.tags)))].sort((a, b) => a.localeCompare(b))
 }
 export function allFormations(plays: Play[]): string[] {
   return [...new Set(plays.map((p) => p.formation).filter(Boolean))].sort((a, b) => a.localeCompare(b))

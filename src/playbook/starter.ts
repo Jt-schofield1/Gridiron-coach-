@@ -112,6 +112,41 @@ export function recommendedFor(team: Pick<Team, 'levels' | 'offense' | 'defense'
   return [...out.filter((r) => r.side === 'O'), ...out.filter((r) => r.side !== 'O')]
 }
 
+/** The most advanced install tier this program's levels reach (a middle school program: basic). */
+export function programTier(levels: Level[]): Tier {
+  const ls = levels.length ? levels : (['varsity'] as Level[])
+  return TIER_ORDER[Math.max(...ls.map((l) => tierIdx(LEVEL_TIER[l])))]
+}
+
+/** Offense concept -> the youngest tier any scheme installs it at (from the starter lists above). */
+const CONCEPT_TIER: Map<string, Tier> = (() => {
+  const m = new Map<string, Tier>()
+  for (const [id, tier] of Object.values(OFFENSE).flat()) {
+    const concept = id.split(':')[2]
+    const cur = m.get(concept)
+    if (!cur || tierIdx(tier) < tierIdx(cur)) m.set(concept, tier)
+  }
+  return m
+})()
+/** Defensive pieces by what they ask of young players; a call is as advanced as its hardest piece. */
+const COVERAGE_TIER: Record<string, Tier> = { c3s: 'basic', c1r: 'basic', c3b: 'jv', c2: 'jv', c4: 'jv', t2: 'varsity', c6: 'varsity', c2m: 'varsity', c0: 'varsity' }
+const PRESSURE_TIER: Record<string, Tier> = { none: 'basic', mike: 'basic', will: 'basic', 'slant-s': 'basic', 'slant-w': 'basic', fire: 'jv', 'te-twist': 'jv', corner: 'varsity' }
+const FRONT_TIER: Record<string, Tier> = { bear: 'jv', '46': 'jv' }
+
+/**
+ * How much a library play asks of the players running it (the starter book's tiers), so the library
+ * can show a middle school coach what fits the age group. Anything unknown counts as varsity.
+ */
+export function libraryTier(libraryId: string): Tier {
+  const [kind, a, b, c] = libraryId.split(':')
+  if (kind === 'off') return CONCEPT_TIER.get(b) ?? 'varsity'
+  if (kind === 'def') return TIER_ORDER[Math.max(...[FRONT_TIER[a] ?? 'basic', COVERAGE_TIER[b] ?? 'varsity', PRESSURE_TIER[c] ?? 'varsity'].map(tierIdx))]
+  return 'varsity'
+}
+
+/** True when a library play is within what this program's levels install. */
+export const fitsProgram = (libraryId: string, levels: Level[]) => tierIdx(libraryTier(libraryId)) <= tierIdx(programTier(levels))
+
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ')
 
 /**
