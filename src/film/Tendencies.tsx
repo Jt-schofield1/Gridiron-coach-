@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { ArrowLeft, BarChart3, Film as FilmIcon, Printer } from 'lucide-react'
+import { ArrowLeft, BarChart3, Film as FilmIcon, Layers, Printer } from 'lucide-react'
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import { db } from '../data/db'
 import { Button, HashRule, Jersey, Segmented, Slab, spring } from '../ui/kit'
@@ -49,7 +49,8 @@ export default function Tendencies({ opponent, tell: tellId, go }: { opponent: s
               </div>
             ))}
           </dl>
-          {report.total > 0 && <Slab onClick={() => window.print()} className="ml-auto" data-testid="print-report"><Printer className="size-5" />Print report</Slab>}
+          {opp && plays.length > 0 && <Button variant="line" onClick={() => go({ view: 'theirbook', opp })} className="ml-auto" data-testid="open-theirbook"><Layers className="size-5" />Their playbook</Button>}
+          {report.total > 0 && <Slab onClick={() => window.print()} className={opp && plays.length > 0 ? '' : 'ml-auto'} data-testid="print-report"><Printer className="size-5" />Print report</Slab>}
         </header>
         {opponents.length > 1 && (
           <div className="mt-6"><Segmented label="Opponent" value={opp ?? ''} onChange={(o) => go({ view: 'tendencies', opp: o })} options={opponents.map((o) => ({ id: o, label: o }))} /></div>

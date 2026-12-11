@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, ArrowLeft, BarChart3, Check, Cpu, FileWarning, Info, Pencil, RotateCcw, Trash2, Upload } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, BarChart3, Check, Cpu, FileWarning, Info, Layers, Pencil, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { db } from '../data/db'
 import { Button, FieldProgress, Slab, spring } from '../ui/kit'
@@ -84,6 +84,9 @@ export default function FilmView({ film, adjust, go, focus }: { film: Film; adju
           </p>
         </div>
         <Button variant="ghost" onClick={() => setEditing(true)} data-testid="edit-details"><Pencil className="size-5" />Details</Button>
+        {plays && plays.length > 0 && !busy && (
+          <Button variant="ghost" onClick={() => go({ view: 'theirbook', film: film.id })} data-testid="open-theirbook"><Layers className="size-5" />{film.type === 'practice' ? 'Playbook from film' : 'Their playbook'}</Button>
+        )}
         {film.opponent.trim() && film.type !== 'practice' && plays && plays.length > 0 && (
           <Button variant="ghost" onClick={() => go({ view: 'tendencies', opp: film.opponent.trim() })}><BarChart3 className="size-5" />Tendencies</Button>
         )}

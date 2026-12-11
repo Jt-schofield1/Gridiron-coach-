@@ -74,7 +74,9 @@ describe('suggestions from a tracked play', () => {
     expect(s.playType?.type).toBe('pass')
     expect(s.hash).toBe('R')
     expect(s.yardLine).toBe(34)
-    expect(s.play?.players.length).toBeGreaterThan(15)
+    // the rebuilt play is the offense only (defenders are picked in the 3D sim), with a concept read
+    expect(s.play?.players.filter((p) => p.team === 'O').length).toBe(11)
+    expect(s.concept?.kind).toBe('pass')
   })
 
   it('play 2: I Right run from the middle at the 40', () => {

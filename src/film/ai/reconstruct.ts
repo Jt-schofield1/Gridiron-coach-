@@ -1,4 +1,5 @@
 import { DEFENSE_FRONTS, OFFENSE_FORMATIONS } from '../../playbook/formations'
+import { LIB_FORMATIONS } from '../../playbook/library/formations'
 import type { Action, Play, PlayPlayer, Vec } from '../../playbook/model'
 import { hungarian } from './hungarian'
 import { toPlayCoords } from './homography'
@@ -165,6 +166,12 @@ export function matchFormation(
 export function templatesFrom(plays: Pick<Play, 'id' | 'formation' | 'side' | 'players'>[] = [], side: 'O' | 'D' = 'O'): FormationTemplate[] {
   const base = side === 'O' ? OFFENSE_FORMATIONS : DEFENSE_FRONTS
   const t: FormationTemplate[] = Object.entries(base).map(([name, f]) => ({ name, side, players: f() }))
+  // The formation library adds the sets the starter list lacks (Trey, Bunch, Y-Off, Strong I, Ace Twins...).
+  // Left-handed copies are skipped: every template is also tried mirrored.
+  if (side === 'O') for (const f of LIB_FORMATIONS) {
+    if (/ Lt$|Left$/.test(f.name) || t.some((x) => x.name === f.name)) continue
+    t.push({ name: f.name.replace(/ \(.*\)$/, ''), side, players: f.players() })
+  }
   for (const p of plays) {
     if (p.side !== side) continue
     const team = p.players.filter((pl) => pl.team === side)
@@ -233,17 +240,58 @@ export interface ReconstructedPlay {
   runPass: RunPassGuess
   /** track id -> play player id */
   trackToPlayer: Map<number, string>
+  /** play player id of the ball carrier on a run (may be the QB), else null */
+  carrier: string | null
+  /** post-snap paths in play coords by play player id (dt = seconds after the snap), for route reading */
+  paths: Map<string, { dt: number; p: Vec }[]>
   warnings: string[]
 }
 
 const OL_IDS = new Set(['LT', 'LG', 'C', 'RG', 'RT'])
 
+/**
+ * Nobody joins a play after the snap. So any track that starts after the snap (a player the tracker
+ * lost and found again under a new id) must continue one of the players who were there at the snap:
+ * give it to the teammate whose track ended last before it, best by constant-velocity extrapolation,
+ * within what a player can run. Returns new tracks; the input is not changed.
+ */
+export function attachOrphans(atSnap: FieldTrack[], all: FieldTrack[], snap: number, maxSpeed = 10.5): FieldTrack[] {
+  const chains = atSnap.map((t) => ({ ...t, pts: t.pts.slice() }))
+  const used = new Set(atSnap.map((t) => t.id))
+  const orphans = all.filter((t) => !used.has(t.id) && (t.team === 'A' || t.team === 'B' || t.team === 'UNK') && t.pts.length && t.pts[0].t > snap).sort((a, b) => a.pts[0].t - b.pts[0].t)
+  for (const o of orphans) {
+    const start = o.pts[0]
+    let best: (typeof chains)[number] | null = null
+    let bestCost = Infinity
+    for (const c of chains) {
+      if (o.team !== 'UNK' && c.team !== o.team) continue
+      const last = c.pts[c.pts.length - 1]
+      const gap = start.t - last.t
+      if (gap < -0.05 || gap > 2.5) continue
+      // velocity over the chain's last ~0.6 s
+      const ref = [...c.pts].reverse().find((q) => q.t <= last.t - 0.5) ?? c.pts[0]
+      const dtv = Math.max(0.2, last.t - ref.t)
+      const vx = (last.p.x - ref.p.x) / dtv, vy = (last.p.y - ref.p.y) / dtv
+      const d = Math.hypot(start.p.x - last.p.x, start.p.y - last.p.y)
+      if (d > maxSpeed * Math.max(gap, 0.1) + 2) continue
+      const ex = Math.hypot(start.p.x - (last.p.x + vx * gap), start.p.y - (last.p.y + vy * gap))
+      const cost = ex + 0.5 * gap
+      if (cost < bestCost) {
+        bestCost = cost
+        best = c
+      }
+    }
+    if (best && bestCost < 6) best.pts.push(...o.pts)
+  }
+  return chains
+}
+
 export function reconstructPlay(tracks: FieldTrack[], o: ReconstructOptions): ReconstructedPlay {
   const warnings: string[] = []
   const snap = o.snapTime
   const end = o.endTime ?? snap + 5
-  const at0 = tracks
-    .filter((t) => t.team === 'A' || t.team === 'B')
+  const present = tracks.filter((t) => (t.team === 'A' || t.team === 'B') && !!positionAt(t, snap))
+  const at0 = attachOrphans(present, tracks, snap)
     .map((t) => ({ t, p: positionAt(t, snap) }))
     .filter((x): x is { t: FieldTrack; p: FieldPoint } => !!x.p)
   const A = at0.filter((x) => x.t.team === 'A')
@@ -329,6 +377,13 @@ export function reconstructPlay(tracks: FieldTrack[], o: ReconstructOptions): Re
         carrier = i
       }
     }
+    // QB keepers (QB power, QB draw, a pulled read): the QB out-gains the backs.
+    const qi = offIds.findIndex((s) => s.pos === 'QB')
+    const qp = qi >= 0 ? offPaths[qi] : []
+    if (qp.length >= 2) {
+      const g = qp[qp.length - 1].p.y - qp[0].p.y
+      if (g >= 3 && qp[qp.length - 1].p.y > 1 && g >= gain - 1) carrier = qi
+    }
   }
 
   const tol = o.pathTolerance ?? 0.75
@@ -351,11 +406,14 @@ export function reconstructPlay(tracks: FieldTrack[], o: ReconstructOptions): Re
     else if (runPass.type === 'run') kind = 'block'
     return { id, pos, team: 'O', at: r2(offV[i]), actions: mkAction(offPaths[i], kind) }
   })
+  const paths = new Map<string, { dt: number; p: Vec }[]>()
+  offIds.forEach((s, i) => paths.set(s.id, offPaths[i]))
   const defPlayers: PlayPlayer[] = def.map((x, i) => {
     const slot = bestD?.assignment[i]
     const id = ident(slot?.id ?? `D${x.t.id}`)
     trackToPlayer.set(x.t.id, id)
     const path = pathOf(x.t)
+    paths.set(id, path)
     const crosses = path.some((s) => s.p.y < -0.5)
     return { id, pos: slot?.pos ?? '?', team: 'D', at: r2(defV[i]), actions: mkAction(path, crosses ? 'blitz' : 'zone') }
   })
@@ -365,7 +423,7 @@ export function reconstructPlay(tracks: FieldTrack[], o: ReconstructOptions): Re
   const center = offPlayers.find((p) => p.id === 'C')
   const ballPath: Play['ballPath'] = []
   if (qb && center) ballPath.push({ from: center.id, to: qb.id, t: 0, kind: 'snap' })
-  if (qb && carrier >= 0) ballPath.push({ from: qb.id, to: offPlayers[carrier].id, t: 0.8, kind: 'handoff' })
+  if (qb && carrier >= 0 && offPlayers[carrier] !== qb) ballPath.push({ from: qb.id, to: offPlayers[carrier].id, t: 0.8, kind: 'handoff' })
 
   const offense: Play = {
     id: `film-${now}-O`,
@@ -393,7 +451,7 @@ export function reconstructPlay(tracks: FieldTrack[], o: ReconstructOptions): Re
     updatedAt: now,
     vs: offense.id,
   }
-  return { offense, defense, ball, los, attack, offenseTeam, formations, fronts, runPass, trackToPlayer, warnings }
+  return { offense, defense, ball, los, attack, offenseTeam, formations, fronts, runPass, trackToPlayer, carrier: carrier >= 0 ? offPlayers[carrier].id : null, paths, warnings }
 }
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000
