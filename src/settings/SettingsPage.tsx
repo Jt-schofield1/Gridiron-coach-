@@ -178,6 +178,7 @@ function SimCredits() {
         <li>Bodies: Universal Animation Library by Quaternius (CC0).</li>
         <li>Motion capture: <a className={link} href="http://mocap.cs.cmu.edu" target="_blank" rel="noreferrer">CMU Graphics Lab Motion Capture Database</a>, created with funding from NSF EIA-0196217.</li>
         <li>Backpedal motion: <a className={link} href="https://www.ianxmason.com/100style/" target="_blank" rel="noreferrer">The 100STYLE Dataset – Ian Mason</a>, licensed <a className={link} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, retargeted onto our players.</li>
+        <li>Finger grips: <a className={link} href="https://github.com/kevintngo/handcraft" target="_blank" rel="noreferrer">Handcraft</a> by Kevin Ngo, MIT licence, retargeted onto our players.</li>
       </ul>
     </div>
   )
