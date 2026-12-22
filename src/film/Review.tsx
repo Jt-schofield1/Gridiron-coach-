@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { motion } from 'motion/react'
-import { BookPlus, Check, ChevronLeft, ChevronRight, Crosshair, Pause, PenLine, Play as PlayIcon, Sparkles } from 'lucide-react'
+import { BookPlus, Check, ChevronLeft, ChevronRight, Crosshair, Map as MapIcon, Pause, PenLine, Play as PlayIcon, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { db, uid } from '../data/db'
@@ -8,9 +8,10 @@ import { OFFENSE_FORMATIONS } from '../playbook/formations'
 import { PlayDiagram } from '../playbook/PlayDiagram'
 import { Button, Chip, Jersey, Segmented, Slab, spring } from '../ui/kit'
 import type { Hash, PlayKind } from './ai/tendencies'
-import { fieldStatus, toPlaybookPlay } from './analysis'
+import { fieldStatus, toPlaybookPlay, trackingView } from './analysis'
+import TrackingMap from './TrackingMap'
 import {
-  HASH_LABEL, PLAYTYPE_LABEL, RESULT_LABEL, clock, confidenceWord, downDistance, fieldPosLabel, gainLabel, isTagged, nextSituation,
+  HASH_LABEL, PLAYTYPE_LABEL, RESULT_LABEL, clock, confidenceWord, downDistance, readWord, fieldPosLabel, gainLabel, isTagged, nextSituation,
   type Film, type FilmPlay, type FilmResult, type PlayTags, type Stroke,
 } from './model'
 import Telestrator, { type Tool } from './Telestrator'
@@ -35,6 +36,7 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
   const [time, setTime] = useState(0)
   const [rate, setRate] = useState<'1' | '0.5'>('1')
   const [draw, setDraw] = useState(false)
+  const [bird, setBird] = useState(() => typeof localStorage !== 'undefined' && localStorage.getItem('film.birdseye') === '1')
   const [tool, setTool] = useState<Tool>('arrow')
   const [color, setColor] = useState<Stroke['color']>('primary')
   const [toast, setToast] = useState<{ text: string; action?: { label: string; run: () => void } } | null>(null)
@@ -119,6 +121,12 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
     setToast({ text: `Saved to playbook as ${p.name}`, action: { label: 'Open playbook', run: () => navigate('/playbook') } })
   }
 
+  const tracking = useMemo(() => (bird && play ? trackingView(play, film.calibration) : null), [bird, play, film.calibration])
+  const toggleBird = () => setBird((b) => {
+    try { localStorage.setItem('film.birdseye', b ? '0' : '1') } catch { /* private mode */ }
+    return !b
+  })
+
   const inPlay = play && time >= play.segment.start - 0.05 && time <= play.segment.end + 0.05
   const seg = play.segment
 
@@ -137,7 +145,7 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
               }} onSeeked={(e) => setTime(e.currentTarget.currentTime)} onClick={toggle} />
             <Telestrator ratio={ratio} strokes={play.drawings} time={time} visible={!playing} active={draw} tool={tool} color={color} onAdd={addStroke} />
             <div className="pointer-events-none absolute top-0 left-0 z-10 flex items-stretch">
-              <span className="bg-primary px-3 py-1 font-jersey text-xl text-on-primary">Play {play.index + 1}</span>
+              <span className="bg-primary px-3 py-1 font-jersey text-xl text-on-primary" data-testid="play-badge">Play {play.index + 1}</span>
               {downDistance(play.tags) && <span className="bg-surface px-3 py-1 font-jersey text-xl text-ink [clip-path:polygon(0_0,100%_0,calc(100%-12px)_100%,0_100%)] pr-5">{downDistance(play.tags)}</span>}
             </div>
           </div>
@@ -154,7 +162,24 @@ export default function Review({ film, plays, url, onAdjust, startAt, filter }: 
           <span className="w-24 text-right font-jersey text-lg tabular-nums">{clock(Math.max(0, time - seg.start))} <span className="text-muted">/ {clock(seg.end - seg.start)}</span></span>
           <Segmented label="Speed" value={rate} onChange={setRate} options={[{ id: '1', label: '1x' }, { id: '0.5', label: '½x' }]} />
           <Button variant={draw ? 'soft' : 'ghost'} onClick={startDraw} aria-pressed={draw} data-testid="draw-toggle"><PenLine className="size-5" />Draw</Button>
+          <Button variant={bird ? 'soft' : 'ghost'} onClick={toggleBird} aria-pressed={bird} data-testid="birdseye-toggle"><MapIcon className="size-5" />Bird’s-eye</Button>
         </div>
+        {bird && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} transition={spring} className="overflow-hidden border-b border-line bg-surface-2" data-testid="birdseye">
+            {tracking ? (
+              <div className="mx-auto grid max-w-4xl gap-3 px-3 py-3 md:grid-cols-[minmax(0,1fr)_200px] md:items-center md:px-5">
+                <TrackingMap view={tracking} time={inPlay ? time : play.segment.snapTime} className="max-h-[42dvh] border border-line" />
+                <div className="text-sm">
+                  <p className="font-display text-2xl">What the AI saw</p>
+                  <p className="mt-1 text-muted">Filled dots are the offense, crosses the defense, the bold line is the line of scrimmage. Labels are the routes it read. Scrub the film and it follows.</p>
+                  {play.suggestion?.concept && <p className="mt-2 font-semibold">{play.suggestion.concept.name}<span className="font-normal text-muted"> · {play.suggestion.concept.why}</span></p>}
+                </div>
+              </div>
+            ) : (
+              <p className="px-5 py-3 text-muted">{fieldStatus(play, film.calibration) === 'missing' ? 'The field couldn’t be mapped on this play, so there is nothing to draw from above. Line up the field and it appears.' : 'Not enough players were tracked on this play to draw it from above.'}</p>
+            )}
+          </motion.div>
+        )}
         {draw && (
           <motion.div initial={{ height: 0 }} animate={{ height: 'auto' }} transition={spring} className="overflow-hidden border-b border-line bg-surface-2">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-3 py-2 md:px-5">
@@ -384,10 +409,29 @@ function TagPanel({ film, play, patch, onAdjust, onSave }: { film: Film; play: F
       {/* reconstruction */}
       <div className="mt-8 grid gap-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
         <div className="min-w-0">
-          <h3 className="font-display text-3xl">What the tracking saw</h3>
+          <h3 className="font-display text-3xl">Rebuilt play</h3>
           {s?.play ? (
             <>
-              <p className="mt-1 max-w-md text-muted">Player spots and paths rebuilt from the film. Save it to the playbook to animate it in 3D, clean up routes and teach from it.</p>
+              {s.concept ? (
+                <div className="mt-2" data-testid="concept-read">
+                  <p className="flex flex-wrap items-baseline gap-x-3">
+                    <span className="font-display text-4xl">{s.concept.name}</span>
+                    <span className="text-sm font-semibold text-muted">{readWord(s.concept.confidence)} · {s.concept.why}</span>
+                  </p>
+                  {!!s.routes?.length && (
+                    <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Routes read" data-testid="route-reads">
+                      {s.routes.map((r) => (
+                        <li key={r.player} className={`-skew-x-12 border px-2.5 py-1 text-sm ${r.confidence >= 0.35 ? 'border-ink/30 bg-surface' : 'border-dashed border-line text-muted'}`}>
+                          <span className="inline-block skew-x-12"><b>{r.player}</b> {r.label}{r.depth !== undefined && r.depth > 0 ? ` ${Math.round(r.depth)}` : ''}{r.confidence < 0.35 ? '?' : ''}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="mt-2 max-w-md text-sm text-muted">Routes become one-tap routes in the playbook (tap deeper / shorter to fix depth). A ? means the read was unsure, so the traced path is kept.</p>
+                </div>
+              ) : (
+                <p className="mt-1 max-w-md text-muted">Player spots and paths rebuilt from the film. Save it to the playbook to animate it in 3D, clean up routes and teach from it.</p>
+              )}
               <div className="mt-4 flex flex-wrap items-center gap-4">
                 <Slab onClick={onSave} data-testid="save-to-playbook"><BookPlus className="size-5" />{play.savedPlayId ? 'Save again' : 'Save to playbook'}</Slab>
                 {play.savedPlayId && <span className="text-sm font-semibold text-muted">Saved, tagged from-film</span>}

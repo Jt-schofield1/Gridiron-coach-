@@ -114,8 +114,14 @@ export interface Suggestion {
   backfield?: { set: Backfield; confidence: number }
   motion?: { kind: MotionKind; to?: Side; confidence: number; detail: string }
   warnings: string[]
-  /** reconstructed offense (both teams in players) for the playbook */
+  /** rebuilt offense (both teams in players) for the playbook: clean one-tap routes where the read was confident */
   play?: Play
+  /** the play's concept as a coach would call it ("Smash", "Power"), from the routes / line footwork */
+  concept?: { name: string; kind: 'run' | 'pass' | 'screen'; confidence: number; why: string; dir?: 'L' | 'R' }
+  /** each receiver's route read (player id = play player id) */
+  routes?: { player: string; route: string; label: string; family: string; depth?: number; confidence: number }[]
+  /** share of offensive assignments rebuilt from a confident read (0..1) */
+  coverage?: number
 }
 
 export interface Stroke {
@@ -177,6 +183,14 @@ export const TYPE_LABEL: Record<FilmType, string> = { game: 'Game', practice: 'P
 
 export function confidenceWord(c: number): string {
   return c >= 0.6 ? 'strong match' : c >= 0.35 ? 'likely' : 'rough guess'
+}
+
+/**
+ * Words for a play / concept read. Deliberately modest: on film-like tracking a read at 0.6+ is right
+ * about 3 times in 4 (src/film/ai/concepts.test.ts), so nothing here says "strong".
+ */
+export function readWord(c: number): string {
+  return c >= 0.6 ? 'likely' : c >= 0.4 ? 'possible' : 'check it'
 }
 
 /** "Hawks", "Practice 11/24": what to call a film in lists. */

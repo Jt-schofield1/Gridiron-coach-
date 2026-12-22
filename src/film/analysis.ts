@@ -7,6 +7,8 @@ import { fieldAt, type PlayField } from './ai/fieldreg'
 import { FieldCalibration, HASH_FROM_CENTER, landmark, toPlayCoords, type H3, type Landmark } from './ai/homography'
 import { toFieldTracks, type AnalysisResult, type SegmentResult } from './ai/pipeline'
 import { reconstructPlay } from './ai/reconstruct'
+import { rebuildPlay } from './ai/concepts'
+import { stitchTracks } from './ai/stitch'
 import { bucketOf, type TaggedPlay } from './ai/tendencies'
 import type { FieldPoint } from './ai/types'
 import { inferAlignment, inferMotion } from './scout/infer'
@@ -144,6 +146,45 @@ export function fieldStatus(play: Pick<FilmPlay, 'field'>, cal: Calibration | un
   return s.weak ? 'rough' : 'found'
 }
 
+export interface TrackingView {
+  /** every tracked player, in play coords (ball at the snap = origin, offense attacking +y) */
+  tracks: { id: number; side: 'O' | 'D' | 'REF'; player?: string; pts: { t: number; p: { x: number; y: number } }[] }[]
+  snap: number
+  /** play player id -> route / role label for the map */
+  labels: Map<string, string>
+}
+
+/**
+ * The bird's-eye view of one play: the same stitched field tracks the suggestion was built from,
+ * turned into play coordinates so a coach can watch what the AI saw next to the film.
+ */
+export function trackingView(play: Pick<FilmPlay, 'segment' | 'trace' | 'field' | 'suggestion'>, cal: Calibration | undefined): TrackingView | null {
+  const src = fieldSource(play, cal)
+  if (!src || !play.trace?.histories.length) return null
+  const seg = { histories: play.trace.histories, teams: { labels: play.trace.teams, centers: [], separation: 0 } }
+  const mapper = src.kind === 'legacy' ? toFieldCalibration(src.cal, play.trace.frameSize) : (t: number) => fieldAt(src.field, t)
+  try {
+    const tracks = stitchTracks(toFieldTracks(seg, mapper)).tracks
+    const rec = reconstructPlay(tracks, { snapTime: play.segment.snapTime, endTime: play.segment.end })
+    const offTeam = rec.offenseTeam
+    const labels = new Map<string, string>()
+    for (const r of play.suggestion?.routes ?? []) if (r.confidence >= 0.35) labels.set(r.player, r.label)
+    if (rec.carrier) labels.set(rec.carrier, 'Ball')
+    return {
+      snap: play.segment.snapTime,
+      labels,
+      tracks: tracks.map((t) => ({
+        id: t.id,
+        side: t.team === offTeam ? 'O' : t.team === 'REF' ? 'REF' : 'D',
+        player: rec.trackToPlayer.get(t.id),
+        pts: t.pts.map((q) => ({ t: q.t, p: toPlayCoords(q.p, rec.ball, rec.attack) })),
+      })),
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Engine suggestion for one play. Needs a field map (automatic or the coach's);
  * without one there is nothing to measure formations against.
@@ -173,7 +214,8 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace' | 'field'>, cal
     hashSpec = f.hashSpec
   }
   try {
-    const tracks = toFieldTracks(seg, mapper)
+    // Repair broken tracks (the tracker lost a player and found him again under a new id) before reading routes.
+    const tracks = stitchTracks(toFieldTracks(seg, mapper)).tracks
     const rec = reconstructPlay(tracks, {
       snapTime: play.segment.snapTime,
       endTime: play.segment.end,
@@ -193,6 +235,12 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace' | 'field'>, cal
       })),
       play.segment.snapTime,
     )
+    let rebuilt: ReturnType<typeof rebuildPlay> | null = null
+    try {
+      rebuilt = rebuildPlay(rec)
+    } catch {
+      rebuilt = null
+    }
     const warnings = src.kind === 'auto' && src.weak ? ['the field lines were hard to read on this play, so check hash and formation', ...rec.warnings] : rec.warnings
     return {
       formation: f ? { name: f.name, confidence: f.confidence, fit: f.fit } : undefined,
@@ -206,7 +254,12 @@ export function suggest(play: Pick<FilmPlay, 'segment' | 'trace' | 'field'>, cal
       backfield: align.backfield,
       motion: motion ?? undefined,
       warnings,
-      play: rec.offense,
+      play: rebuilt?.play ?? rec.offense,
+      ...(rebuilt ? {
+        concept: rebuilt.concept,
+        routes: [...rebuilt.routes].map(([player, r]) => ({ player, route: r.id, label: r.label, family: r.family, depth: r.depth, confidence: r.confidence })),
+        coverage: Math.round(rebuilt.coverage * 100) / 100,
+      } : {}),
     }
   } catch (e) {
     return { warnings: [e instanceof Error ? e.message : String(e)] }
