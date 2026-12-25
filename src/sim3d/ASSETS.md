@@ -49,10 +49,20 @@ The service worker precaches `*.glb` (vite.config.ts) so the sim works offline.
 | Football | Lathe geometry (`ball.tsx`) | ours |
 | Reflections on helmets | `RoomEnvironment` from three.js examples (procedural) | MIT (three.js) |
 | Fonts on canvas textures | Archivo Variable, Graduate via Fontsource (already app dependencies) | SIL OFL 1.1 |
+| Finger grip poses (`assets/fingers.json`) | Four frames (Rest, Catch, Cup, Toss) sampled from [Handcraft](https://github.com/kevintngo/handcraft) `library/hands.glb` and retargeted onto the UAL hand by `scripts/fingers/bake.mjs` (our own retarget, Handcraft's code is not used). Copyright (c) 2026 Kevin Ngo | MIT |
 
 Code libraries: three (MIT), @react-three/fiber (MIT), @react-three/drei (MIT),
-@react-three/rapier (MIT), @dimforge/rapier3d-compat (Apache-2.0), @gltf-transform/core, /extensions, /functions (MIT; build script only, not an app dependency: `npm i --no-save @gltf-transform/core @gltf-transform/extensions @gltf-transform/functions` before running it).
+@gltf-transform/core, /extensions, /functions (MIT; build script only, not an app dependency: `npm i --no-save @gltf-transform/core @gltf-transform/extensions @gltf-transform/functions` before running it).
 
 ## Not used
 - No Mixamo content or Mixamo-derived models (licence forbids it in this project).
 - No AGPL / Ultralytics models.
+
+## Handcraft licence (MIT)
+Copyright (c) 2026 Kevin Ngo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -270,7 +270,12 @@ test('film room: breakdown with the real AI model', async ({ page }, info) => {
   await addFilm(page, { stop: true })
   await page.getByText('Player detector', { exact: true }).click()
   await page.getByTestId('detector-picker').getByRole('radio', { name: label }).click()
-  await expect(page.getByTestId('detector-cache')).toContainText('Downloads once')
+  // Adding film starts a breakdown at once; on a fast runner the model can finish downloading before
+  // Stop lands. Remove it so this run still measures a first download, as a coach would see it.
+  const cache = page.getByTestId('detector-cache')
+  await expect(cache).toContainText(/Downloads once|Downloaded, works offline/)
+  if (/Downloaded/.test(await cache.innerText())) await cache.getByRole('button', { name: 'Remove download' }).click()
+  await expect(cache).toContainText('Downloads once')
   const t0 = Date.now()
   await page.getByTestId('break-down').click()
   await expect(page.getByTestId('breakdown-progress')).toBeVisible()

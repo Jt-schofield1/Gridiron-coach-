@@ -20,6 +20,7 @@ import { useGLTF } from '@react-three/drei'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
+import FINGERS from './assets/fingers.json'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import athleteUrl from './assets/athlete.glb?url'
@@ -220,9 +221,20 @@ interface Player {
   left: THREE.Quaternion[]
   pureHips: THREE.Vector3
   leftHips: THREE.Vector3
+  /** finger bones per hand (0 left, 1 right) with their key poses (see fingerPoses) */
+  fingers: FingerBone[][]
   /** foot locks (world, yards) for planted feet; w = lock weight */
   locks: { on: boolean; p: THREE.Vector3; w: number }[]
 }
+
+/**
+ * Finger key poses (gloved hands): open, spread (reaching to catch), hold (wrapped round the ball), release
+ * (just after a toss) from Handcraft by Kevin Ngo (MIT, github.com/kevintngo/handcraft), retargeted onto the
+ * athlete rig by scripts/fingers/bake.mjs; fist is the old curled glove (blocking, stance).
+ */
+interface FingerBone { bone: THREE.Bone; open: THREE.Quaternion; spread: THREE.Quaternion; hold: THREE.Quaternion; release: THREE.Quaternion; fist: THREE.Quaternion }
+type FingerPoses = Record<'open' | 'spread' | 'hold' | 'release', Record<string, number[]>>
+const FPOSE = (FINGERS as { poses: FingerPoses }).poses
 
 /** clip per locomotion channel (mc_* = motion capture, see ASSETS.md) */
 const LOOP_CLIPS = { idle: 'Idle_Loop', walk: 'Walk_Loop', jog: 'mc_jog', run: 'mc_run', sprint: 'mc_sprint', back: 'mc_backpedal', shufL: 'mc_shuffleL', shufR: 'mc_shuffleR', ready: 'mc_ready', drive: 'mc_drive', wrap: 'wrap', laid: 'laid' } as const
@@ -253,12 +265,19 @@ function makePlayer(sh: Shared, kit: Kit, colors: THREE.Color[], bulk: number, s
     boneIdx[k] = mesh.skeleton.bones.findIndex((b) => b.name === BONES[k])
     bones[k] = mesh.skeleton.bones[boneIdx[k]]
   }
-  // gloved fists: curl the fingers once (no clip animates them)
+  // fingers: no clip animates them; each frame blends the key poses (fist = the old curled glove)
+  const fingers: FingerBone[][] = [[], []]
   for (const b of mesh.skeleton.bones) {
-    if (/f_(index|middle|ring|pinky)0[123]/.test(b.name)) b.rotateX(0.75)
-    if (/thumb0[23]/.test(b.name)) b.rotateX(0.35)
+    const open = FPOSE.open[b.name]
+    if (!open) continue
+    const fist = b.quaternion.clone()
+    if (/f_(index|middle|ring|pinky)0[123]/.test(b.name)) fist.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.75))
+    if (/thumb0[23]/.test(b.name)) fist.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.35))
+    const q = (a: number[]) => new THREE.Quaternion(a[0], a[1], a[2], a[3])
+    // Handcraft's catch frame closes on a small orb; a football reach keeps the glove wider, so stop part way
+    fingers[b.name.endsWith('R') ? 1 : 0].push({ bone: b, open: q(open), spread: q(open).slerp(q(FPOSE.spread[b.name]), 0.45), hold: q(FPOSE.hold[b.name]), release: q(FPOSE.release[b.name]), fist })
   }
-  return { root, mesh, mixer, actions, bones, boneIdx, kit, scale, qb, locks: [0, 1].map(() => ({ on: false, p: new THREE.Vector3(), w: 0 })),
+  return { root, mesh, fingers, mixer, actions, bones, boneIdx, kit, scale, qb, locks: [0, 1].map(() => ({ on: false, p: new THREE.Vector3(), w: 0 })),
     pure: BONE_KEYS.map(() => new THREE.Quaternion()), left: BONE_KEYS.map(() => new THREE.Quaternion(NaN, 0, 0, 1)), pureHips: new THREE.Vector3(), leftHips: new THREE.Vector3(NaN, 0, 0) }
 }
 
@@ -785,6 +804,26 @@ export function Athletes({ colors, homeTeam, selected, hidden, onPick, fontReady
           B.neck.quaternion.multiply(tmp.q2.setFromAxisAngle(tmp.ax.normalize(), yaw * 0.45))
           tmp.ax.set(0, 1, 0).applyQuaternion(tmp.q.copy(shared.info.restWorldInv.head))
           B.head.quaternion.multiply(tmp.q2.setFromAxisAngle(tmp.ax.normalize(), yaw * 0.55))
+        }
+      }
+      // fingers: relaxed glove, spread to catch, wrapped on the ball, open on the release, fist to block
+      {
+        const stance = (sample.flags & FLAG.stance) !== 0
+        const catching = Math.max(ch[CH.catchHigh], ch[CH.catchLow])
+        const holding = ballHolder === i
+        const u = ch[CH.throwU]
+        const rel = u >= 0.55 && u < 0.95 ? 1 - Math.abs(u - 0.7) / 0.25 : 0
+        const fist = stance ? 1 : Math.max(ch[CH.punch], ch[CH.loaded])
+        for (let h = 0; h < 2; h++) {
+          const hold = holding ? (h === 1 ? 1 : ch[CH.chest]) : h === 1 ? Math.max(ch[CH.carry], ch[CH.chest]) : ch[CH.chest]
+          const wSpread = catching * (1 - hold), wRel = h === 1 ? rel : 0
+          for (const F of P.fingers[h]) {
+            const q = F.bone.quaternion.copy(F.open).slerp(F.fist, 0.4)
+            if (wSpread > 0.01) q.slerp(F.spread, Math.min(1, wSpread))
+            if (hold > 0.01) q.slerp(F.hold, Math.min(1, hold) * 0.8)
+            if (wRel > 0.01) q.slerp(F.release, Math.min(1, wRel))
+            if (fist > 0.01) q.slerp(F.fist, Math.min(1, fist))
+          }
         }
       }
       P.root.updateMatrixWorld(true)
